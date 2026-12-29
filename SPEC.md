@@ -1,6 +1,6 @@
 # Sound Breeder: specification
 
-Status: **draft for user approval** (2026-12-29, revised after critique). Source brief: `docs/BRIEF.md`. Where this file and the brief differ, this file wins.
+Status: **approved by the user with all proposed defaults** (2026-12-29). Source brief: `docs/BRIEF.md`. Where this file and the brief differ, this file wins.
 
 ## 1. Goals
 1. Taste is the only skill needed: listen, pick, breed. Parameters are optional (inspector).
@@ -230,8 +230,8 @@ M5 Share
 - **AC5.4** Lineage JSON export then import gives a new session with identical codes, parents, depths and flags.
 - **AC5.5** Autopilot with a reference made from a known genome's render: after 25 generations the best similarity is higher than at the start in ≥ 4 of 5 runs; Stop/Esc halts within one generation; one undo returns to the grid before the run.
 
-## 5. Open questions for the user
-Each has a proposed default; answering "approve defaults" is enough.
+## 5. Open questions (resolved)
+The user approved every proposed default on 2026-12-29.
 - **Q1. Own synth vs Web Audio nodes.** The brief names OfflineAudioContext rendering. Our own JS synth (D1) gives bit-exact codes in the same browser engine and near-identical sound elsewhere. Web Audio nodes would differ more between browsers and versions. *Default: own JS synth.*
 - **Q3. Tree rows.** Rows = lineage depth (branches from old ancestors sit beside the original line), or rows = time (every breed a new row, long edges back to old ancestors). *Default: depth.*
 - **Q4. Category strength.** Should a category keep constraining children while breeding (stay in "impacts" unless you switch to Anything), or only shape random sounds and immigrants? *Default: constrains children too.*
@@ -243,3 +243,15 @@ Decided without the user (scope or engineering): 16-bit genes / 128-character co
 ## 6. Decision log
 - **2026-12-29** Spec drafted from `docs/BRIEF.md`: scope M1-M5 (Autopilot simplified to feature distance), M6 deferred; decisions D1-D30 proposed. `FEATURE_MEDIAN` to be calibrated and recorded here by the M1 builder.
 - **2026-12-29** Critique pass folded in: hard render budgets and capped loops (D14, D17, AC1.8); no tile-distance check against carried-over parents; user codes never rejected (D9); determinism reworded to same-engine bit-exact (D2); compressor removed from live output (D10); autopilot undo via `undoTo` (D20); safer Anything baseline and 8 kHz piercing limit (D7, D9); early render stop (D1); lock > category precedence; scope trimmed (session rename/delete, ancestor-only export); AC1.5, AC2.5, AC3.4 and AC4.3 made testable. Q2 and Q5 decided without the user; Q7 added.
+- **2026-12-29** User approved the spec with all defaults (Q1 own JS synth, Q3 rows by depth, Q4 categories constrain children, Q6 trim, Q7 Impacts on first launch). Building M1-M5 with a single builder.
+- **2026-12-29** First prototype built (`index.html`) with Playwright acceptance tests (`tests/acceptance.js`); all 34 automated checks pass. Builder decisions:
+  - `FEATURE_MEDIAN` = **1.66** (measured: median pairwise distance of 200 accepted random "Anything" sounds, testseed 1; 5th percentile 0.85). So `TILE_MIN_DIST` = 0.133 and `BAN_RADIUS` = 0.50.
+  - `overlimited` threshold raised from 10 % to **25 %** of loud samples with > 6 dB gain reduction. M1 data: at 10 %, 19 % of UI blips and 10 % of impacts were rejected, mostly short clean transients.
+  - Category tweaks after listening data: Impacts `am.hold` [0,0.45] and `am.release` [0.3,0.8] (impacts were all stuck at the 0.3 s floor); UI blips `am.hold` [0.1,0.4], `am.release` [0.15,0.45] and `fl.cutoff` [0.45,1] (cut-off-below-pitch blips rendered as silence).
+  - Normalise → limit → re-measure runs up to 6 passes (spec gave no number) so limited sounds still land within ±1 dB of -18.
+  - Constant or near-constant input (AC RMS < 1e-4) is classed `silence` before the DC blocker; otherwise the blocker's start-up transient survives.
+  - Immigrants and fallback sounds have no parents but sit in their generation's row (depth = the grid's depth), not row 0, so each grid reads as one row.
+  - When the per-breed render budget (45) is spent, remaining slots get the default genome without further renders (keeps the hard cap of AC1.8).
+  - Tree Fit may zoom out below 0.2× when the tree is too deep to fit at 0.2× (wheel zoom then goes down to the Fit scale), so AC3.4's "Fit shows all rows" holds for 5 000 nodes.
+  - Tile waveforms are scaled to the sound's own length (at least 0.25 s) with a duration label, instead of a fixed 3 s scale on which short sounds were unreadable.
+  - Measured: generation 0 ready in ~200-350 ms; breed median ~60 ms; steering proxy mean feature-distance ratio 0.38 after 10 generations; 3★ vs 0★ parent supplies 80.7 % of genes.
