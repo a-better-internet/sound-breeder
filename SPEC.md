@@ -255,3 +255,19 @@ Decided without the user (scope or engineering): 16-bit genes / 128-character co
   - Tree Fit may zoom out below 0.2× when the tree is too deep to fit at 0.2× (wheel zoom then goes down to the Fit scale), so AC3.4's "Fit shows all rows" holds for 5 000 nodes.
   - Tile waveforms are scaled to the sound's own length (at least 0.25 s) with a duration label, instead of a fixed 3 s scale on which short sounds were unreadable.
   - Measured: generation 0 ready in ~200-350 ms; breed median ~60 ms; steering proxy mean feature-distance ratio 0.38 after 10 generations; 3★ vs 0★ parent supplies 80.7 % of genes.
+- **2026-12-29** Reviewer pass (read-only agent against this spec). Fixed:
+  - Fallback slots reuse the best safe candidate rejected earlier, else the default genome moved into the category, with locks applied and a per-slot seed. Six renders are reserved so this stays inside the 45-render budget.
+  - Memory-only mode keeps every session's tree when switching sessions.
+  - Text from lineage files is HTML-escaped, and imported origins and settings are validated; a crafted file can no longer run script.
+  - A `#SB1-` link is cleared after import, so a reload does not import it again.
+  - Shortcuts work after clicking checkboxes; on sliders only Space, arrows, Home/End and Page keys are left to the slider, so R plays the inspector draft.
+  - A ban unpicks the sound in every generation, and breeding ignores banned picks.
+  - Debounced saves capture the session or generation they belong to.
+  - Session switch, new session and lineage import are refused while breeding or during Autopilot.
+  - Keep edit is refused while busy, and an edit opened from the tree says which tile it will replace.
+  - Only a primary-button first press swallows the following click.
+  - Replay and Stop buttons added (visible controls for R and Esc); tiles have a play/pick/ban tooltip.
+  - Primary-button hover is `#6a4bc7`, because white on `#9479e6` is only 3.4:1. Tree row labels are `#8f89ad`.
+  - Tests tightened (AC1.5 in-page 1 s, AC3.1, AC4.1 incl. fallbacks, AC4.3 markers, AC4.7 locks and roles, AC5.4 parent identity), plus regressions R1-R5. 39/39 pass, including the full 500-breed AC1.8 run.
+  - **D30 deviation:** `window.__SB` also exposes `engine` and `ui` helpers that mutate state. Playwright needs them to drive the criteria. They are test hooks, not a user API.
+- **Open (not done in this prototype):** AC0.3 (contrast, motion) and AC1.7 / AC2.7 (by-ear criteria) are checked only manually. Lineage export of "node plus ancestors", session rename/delete, and M6 are deferred. Reviewer's alternative, not adopted yet: render a fixed pool of ~24-30 candidates, then greedily pick the most mutually distant. It costs a predictable amount and spreads the grid better, but tiles would appear only after selection. It changes D14, so it needs a spec decision.

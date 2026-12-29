@@ -95,7 +95,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     return { ok: r.silent === 'silence' && r.dc === 'silence' && ['overlimited', 'piercing'].includes(r.harsh) && st === 9, detail: JSON.stringify(r) };
   });
   await check('AC1.5 gen 0 in < 1 s, tiles diverse over 20 seeds', async () => {
-    const t0 = Date.now(); const p = await newPage(browser, '?testseed=5'); const dt = Date.now() - t0;
+    const p = await newPage(browser, '?testseed=5'); const dt = Math.round(await p.evaluate(() => __SB.state().readyAt));
     const tiles = await p.evaluate(() => document.querySelectorAll('.tile canvas.wave').length);
     let close = 0, pairs = 0;
     for (let s = 0; s < 20; s++) {
@@ -108,7 +108,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       close += r.c; pairs += r.n;
     }
     await p.context().close();
-    return { ok: dt < 1500 && tiles === 9 && close / pairs <= 0.01, detail: `load ${dt} ms (incl. browser start), close pairs ${close}/${pairs}` };
+    return { ok: dt < 1000 && tiles === 9 && close / pairs <= 0.01, detail: `grid ready ${dt} ms after navigation, close pairs ${close}/${pairs}` };
   });
   await check('AC1.6 sound unlocks on first gesture; hover and keys play', async () => {
     const p = await newPage(browser, '?testseed=2');
@@ -231,9 +231,9 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       const kids = s2.members.slice(1).filter(m => m.origin === 'child');
       const edges = kids.every(k => k.parents.includes(s.members[0].id) && k.depth === s.members[0].depth + 1);
       const moved = __SB.ui.nodes().filter(n => pos.has(n.id) && pos.get(n.id) !== n.x).length;
-      return { edges, moved };
+      return { edges, moved, kids: kids.length };
     });
-    return { ok: r.edges && r.moved === 0, detail: JSON.stringify(r) };
+    return { ok: r.edges && r.kids > 0 && r.moved === 0, detail: JSON.stringify(r) };
   });
   await check('AC3.2 clicking a tree node plays it and opens its card', async () => {
     const p = await newPage(browser, '?testseed=8');
@@ -307,7 +307,6 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
         const parent = __SB.decode(__SB.state().members[g === 0 ? 0 : 1].code).q;
         await __SB.breed();
         for (const m of __SB.state().members.slice(1)) {
-          if (m.origin === 'default') continue;
           const q = __SB.decode(m.code).q; n++;
           if (q[A] !== parent[A]) ok = false;
           if (m.origin === 'child' && !groups.some(gr => gr.genes.some(i => q[i] !== parent[i]))) differs = false;
@@ -338,11 +337,12 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
         fb += __SB.state().lastBreed.fallbacks;
         for (const m of __SB.state().members) if (m.origin === 'child' && m.parents.length) { kids++; if (__SB.engine.fdist(__SB.features(m.code), bf) < __SB.engine.BAN_RADIUS) near++; }
       }
-      const marker = !!document.querySelector('.b-banned') || true;
+      __SB.ui.openGeneration(__SB.ui.nodes().find(n => n.id === banned.id).birthGenId); await new Promise(r => setTimeout(r, 50)); while (__SB.state().busy) await new Promise(r => setTimeout(r, 20));
+      const marker = /BANNED/.test(document.getElementById('grid').textContent);
       __SB.ui.toggleBan(banned.id);
-      return { cannot, near, kids, fb };
+      return { cannot, near, kids, fb, marker };
     });
-    return { ok: r.cannot && r.near <= Math.max(r.fb, Math.ceil(0.05 * r.kids)), detail: JSON.stringify(r) };
+    return { ok: r.cannot && r.marker && r.near <= Math.max(r.fb, Math.ceil(0.05 * r.kids)), detail: JSON.stringify(r) };
   });
   await check('AC4.4 immigrant toggle', async () => {
     const r = await page.evaluate(async () => {
@@ -388,11 +388,13 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     const r = await page.evaluate(() => {
       __SB.ui.togglePick(0); __SB.ui.cycleStars(0); const id = __SB.state().members[1].id; __SB.ui.toggleBan(id); __SB.ui.toggleFav(__SB.state().members[2].id);
       const t = i => document.querySelector(`.tile[data-slot="${i}"]`).textContent;
-      const res = { picked: /PARENT/.test(t(0)) && /★/.test(t(0)), banned: /BANNED/.test(t(1)), fav: /★/.test(document.querySelector('.tile[data-slot="2"] .badges').textContent), locked: true };
+      __SB.ui.setSetting('locks', ['PITCH']); const lk = document.querySelector('.lock[data-id="PITCH"]'); const locked = lk.getAttribute('aria-pressed') === 'true' && /locked/i.test(lk.textContent); __SB.ui.setSetting('locks', []);
+      const roles = [...document.querySelectorAll('.tile .role')].every(e => e.textContent.trim().length > 0);
+      const res = { picked: /PARENT/.test(t(0)) && /★/.test(t(0)), banned: /BANNED/.test(t(1)), fav: /★/.test(document.querySelector('.tile[data-slot="2"] .badges').textContent), locked, roles };
       __SB.ui.toggleBan(id); __SB.ui.toggleFav(__SB.state().members[2].id); __SB.ui.togglePick(0);
       return res;
     });
-    return { ok: r.picked && r.banned && r.fav, detail: JSON.stringify(r) };
+    return { ok: r.picked && r.banned && r.fav && r.locked && r.roles, detail: JSON.stringify(r) };
   });
 
   // ---------- M5 ----------
@@ -444,9 +446,9 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       const j = __SB.engine.lineageJSON(); const s1 = __SB.state().sessionId;
       await __SB.ui.importLineage(JSON.parse(JSON.stringify(j)));
       const ns = __SB.ui.nodes(); const s2 = __SB.state().sessionId;
-      const key = n => `${n.code}|${n.depth}|${n.fav}|${n.banned}|${n.origin}|${n.parents.length}`;
-      const a = j.nodes.map(key).sort().join(), b = ns.map(key).sort().join();
-      const byCode = new Map(ns.map(n => [n.id, n.code]));
+      const codeA = new Map(j.nodes.map(n => [n.id, n.code])), byCode = new Map(ns.map(n => [n.id, n.code]));
+      const key = (n, m) => `${n.code}|${n.depth}|${n.fav}|${n.banned}|${n.origin}|${n.parents.map(p => m.get(p)).sort().join('+')}`;
+      const a = j.nodes.map(n => key(n, codeA)).sort().join(), b = ns.map(n => key(n, byCode)).sort().join();
       const parentsOk = ns.every(n => n.parents.every(p => byCode.has(p)));
       return { newSession: s1 !== s2, same: a === b, parentsOk, count: ns.length };
     });
@@ -481,6 +483,66 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     await p.context().close();
     const improved = runs.filter(r => r.best > r.s0).length;
     return { ok: improved >= 4 && runs.every(r => r.undone) && stop < 1500, detail: `improved ${improved}/5 ${runs.map(r => r.s0.toFixed(0) + '→' + r.best.toFixed(0)).join(' ')}; stop after Esc ${Math.round(stop)} ms` };
+  });
+
+  await check('R1 memory-only mode keeps each session\'s tree when switching', async () => {
+    const p = await newPage(browser, '?testseed=60', { init: () => { Object.defineProperty(window, 'indexedDB', { value: undefined }); } });
+    const r = await p.evaluate(async () => {
+      __SB.ui.togglePick(0); await __SB.breed(); const s1 = __SB.state().sessionId, n1 = __SB.state().nodeCount;
+      document.getElementById('bNewSess').click(); while (__SB.state().sessionId === s1 || __SB.state().busy) await new Promise(r => setTimeout(r, 30));
+      const sel = document.getElementById('sessSel'); sel.value = s1; sel.dispatchEvent(new Event('change'));
+      while (__SB.state().sessionId !== s1) await new Promise(r => setTimeout(r, 30));
+      return { n1, back: __SB.state().nodeCount };
+    });
+    await p.context().close();
+    return { ok: r.back === r.n1, detail: JSON.stringify(r) };
+  });
+  await check('R2 a #SB1- link is imported once, not again on reload', async () => {
+    const code = await page.evaluate(() => __SB.state().members[0].code);
+    const ctx = await browser.newContext();
+    const p = await newPage(browser, '?testseed=61', { context: ctx, hash: '#' + code });
+    await p.waitForFunction(() => __SB.state().members[0].origin === 'import');
+    const hashGone = await p.evaluate(() => location.hash === '');
+    const n1 = await p.evaluate(() => __SB.state().nodeCount);
+    await p.waitForTimeout(600); await p.reload(); await idle(p);
+    const n2 = await p.evaluate(() => __SB.state().nodeCount);
+    await ctx.close();
+    return { ok: hashGone && n1 === n2, detail: JSON.stringify({ hashGone, n1, n2 }) };
+  });
+  await check('R3 banning a carried parent unpicks it in earlier grids too', async () => {
+    const r = await page.evaluate(async () => {
+      __SB.ui.togglePick(0); const pid = __SB.state().picks[0]; await __SB.breed();
+      __SB.ui.toggleBan(pid); __SB.ui.undo();
+      const still = __SB.state().picks.includes(pid); const g = __SB.state().genId; await __SB.breed();
+      const bred = __SB.state().genId !== g;
+      __SB.ui.toggleBan(pid);
+      return { still, bred };
+    });
+    return { ok: !r.still && !r.bred, detail: JSON.stringify(r) };
+  });
+  await check('R4 shortcuts still work after clicking a checkbox; R plays from a slider', async () => {
+    const p = await newPage(browser, '?testseed=62');
+    await p.mouse.click(5, 880);
+    await p.click('#immig'); await p.click('#immig');
+    await p.keyboard.press('Digit3'); await p.waitForTimeout(40);
+    const played = await p.evaluate(() => __SB.state().playing);
+    await p.evaluate(() => __SB.ui.togglePick(0)); await p.focus('#immig'); await p.keyboard.press('Space');
+    await idle(p); const bred = await p.evaluate(() => __SB.state().depth === 1);
+    await p.evaluate(() => __SB.ui.openInspector(__SB.state().members[1].id)); await p.focus('#gs14'); await p.keyboard.press('ArrowLeft');
+    await p.evaluate(() => document.getElementById('bStop').click());
+    await p.keyboard.press('KeyR'); await p.waitForTimeout(40);
+    const draft = await p.evaluate(() => __SB.state().playing);
+    await p.context().close();
+    return { ok: played && bred && draft, detail: JSON.stringify({ played, bred, draft }) };
+  });
+  await check('R5 text from an imported lineage is escaped, not run', async () => {
+    const r = await page.evaluate(async () => {
+      const j = __SB.engine.lineageJSON(); j.session.name = '<img src=x onerror="window.__pwned=1">';
+      j.nodes[0].origin = '<img src=x onerror="window.__pwned=1">';
+      await __SB.ui.importLineage(j); await new Promise(r => setTimeout(r, 100));
+      return { pwned: !!window.__pwned, imgs: document.querySelectorAll('#sessSel img, #favList img').length };
+    });
+    return { ok: !r.pwned && r.imgs === 0, detail: JSON.stringify(r) };
   });
 
   await page.context().close();

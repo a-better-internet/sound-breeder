@@ -25,7 +25,7 @@ kbd{font:11px var(--mono);background:rgba(255,255,255,.08);border:1px solid var(
 .btn:hover:not(:disabled){border-color:var(--accent-h)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-.btn.primary:hover:not(:disabled){background:var(--accent-h)}
+.btn.primary:hover:not(:disabled){background:#6a4bc7;border-color:var(--accent-h)}
 .btn.primary kbd{color:#fff;border-color:rgba(255,255,255,.4)}
 .btn.small{padding:3px 8px;font-size:12px}
 .btn.on{border-color:var(--accent-h);background:#332a55}
@@ -143,6 +143,8 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
   <button id="bRedo" class="btn" title="Redo (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>
   <button id="bNew" class="btn" title="New random generation (N)">New random</button>
   <button id="bPlayAll" class="btn" title="Play all nine tiles in order (P)">Play all</button>
+  <button id="bReplay" class="btn" title="Replay the focused tile (R)">Replay</button>
+  <button id="bStop" class="btn" title="Stop sound (Esc)">Stop</button>
   <span class="spacer"></span>
   <label>Session <select id="sessSel" title="Switch session"></select></label>
   <button id="bNewSess" class="btn" title="Start a new session with its own tree">New session</button>
@@ -974,11 +976,15 @@ function minDist(f, list) { let m = Infinity; for (const o of list) { const d = 
  * Returns { results: [{code, origin, reason, fallback}], renders, fallbacks }.
  */
 async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
+  // A few renders are held back so a fallback can still honour locks and category within the budget.
+  const RESERVE = 6;
   const ctx = { left: BREED_BUDGET, renders: 0, fallbacks: 0 };
-  const placed = [], results = [];
-  const tryMake = (make, tries) => {
+  const placed = [], results = [], spares = [];
+  const scoreOf = r => Math.min((placed.length ? minDist(r.features, placed) : Infinity) / TILE_MIN_DIST,
+    (bans.length ? minDist(r.features, bans) : Infinity) / BAN_RADIUS);
+  const tryMake = (make, tries, origin) => {
     let best = null, bestScore = -1;
-    for (let t = 0; t < tries && ctx.left > 0; t++) {
+    for (let t = 0; t < tries && ctx.left > RESERVE; t++) {
       const g = make();
       const code = encode(g.q, g.seed);
       const r = renderCode(code);
@@ -987,29 +993,41 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
       const dT = placed.length ? minDist(r.features, placed) : Infinity;
       const dB = bans.length ? minDist(r.features, bans) : Infinity;
       const score = Math.min(dT / TILE_MIN_DIST, dB / BAN_RADIUS);
-      if (score >= 1) return { code, r, ok: true };
-      if (score > bestScore) { bestScore = score; best = { code, r, ok: false }; }
+      const cand = { code, r, origin };
+      if (score >= 1) return { ...cand, ok: true };
+      spares.push(cand);
+      if (score > bestScore) { bestScore = score; best = { ...cand, ok: false }; }
     }
+    if (best) spares.splice(spares.findIndex(c => c.code === best.code), 1);
     return best;
+  };
+  // Last resort: the built-in safe sound, moved into the category and given the locked groups (D14, D18).
+  const lockedDefault = slot => {
+    const locked = lockMask(st.locks), g = Float64Array.from(DEFAULT_GENOME.q, v => v / 65535);
+    clampUnlocked(g, st.category, locked);
+    if (parents && parents.length) applyLocks(g, primaryOf(parents).q, locked);
+    const code = encode(Uint16Array.from(g, quant), (DEFAULT_GENOME.seed + slot) >>> 0);
+    if (!RENDER_CACHE.has(code)) { ctx.left--; ctx.renders++; }
+    return { code, r: renderCode(code), ok: false, origin: 'default' };
   };
   for (let s = 0; s < slotKinds.length; s++) {
     const kind = slotKinds[s];
-    let origin = kind === 'child' ? 'child' : kind;
+    let origin;
     let res = null;
-    if (ctx.left > 0) {
-      res = kind === 'child' ? tryMake(() => makeChild(parents, st, rng), SLOT_TRIES)
-        : tryMake(() => kind === 'random' ? randomGenome(st.category, rng) : makeImmigrant(parents, st, rng), SLOT_TRIES);
-      if (!res && kind === 'child' && ctx.left > 0) {
-        res = tryMake(() => makeImmigrant(parents, st, rng), IMMIGRANT_TRIES);
-        if (res) origin = 'immigrant';
-      }
+    if (ctx.left > RESERVE) {
+      res = kind === 'child' ? tryMake(() => makeChild(parents, st, rng), SLOT_TRIES, 'child')
+        : tryMake(() => kind === 'random' ? randomGenome(st.category, rng) : makeImmigrant(parents, st, rng), SLOT_TRIES, kind);
+      if (!res && kind === 'child' && ctx.left > RESERVE) res = tryMake(() => makeImmigrant(parents, st, rng), IMMIGRANT_TRIES, 'immigrant');
     }
+    // Budget spent: reuse the safe candidate rejected earlier that is now furthest from the grid.
+    if (!res && spares.length) {
+      let bi = 0, bs = -1;
+      spares.forEach((c, k) => { const sc = scoreOf(c.r); if (sc > bs) { bs = sc; bi = k; } });
+      res = { ...spares.splice(bi, 1)[0], ok: false };
+    }
+    if (!res) res = lockedDefault(s);
+    origin = res.origin;
     let fallback = false;
-    if (!res) {
-      const code = encode(DEFAULT_GENOME.q, DEFAULT_GENOME.seed);
-      res = { code, r: renderCode(code), ok: false };
-      origin = 'default';
-    }
     if (!res.ok) { fallback = true; ctx.fallbacks++; }
     placed.push(res.r.features);
     const out = { code: res.code, origin, reason: res.r.reason, fallback };
@@ -1130,6 +1148,8 @@ const S = {
   ins: null,
 };
 const $ = id => document.getElementById(id);
+const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ORIGINS = ['random', 'child', 'immigrant', 'edited', 'import', 'autopilot', 'default'];
 function st() { return S.session.settings; }
 function nodeOf(id) { return S.nodes.get(id); }
 function genomeOf(node) { return decode(node.code); }
@@ -1229,7 +1249,7 @@ function drawTree() {
   const s = TV.scale, ox = TV.ox, oy = TV.oy, W = TV.w, H = TV.h;
   const vis = (sx, sy) => sx > -20 && sx < W + 20 && sy > -20 && sy < H + 20;
   // row labels
-  x.fillStyle = '#5d577a'; x.font = '10px system-ui, sans-serif'; x.textBaseline = 'middle';
+  x.fillStyle = '#8f89ad'; x.font = '10px system-ui, sans-serif'; x.textBaseline = 'middle';
   const b = treeBounds();
   for (let d = 0; d <= b.maxD; d++) { const y = d * ROW_H * s + oy; if (y > -10 && y < H + 10 && (s > 0.45 || d % 5 === 0)) x.fillText(String(d), 4, y); }
   // edges
@@ -1284,7 +1304,7 @@ function nodeAt(px, py) {
   return best;
 }
 const ORIGIN_LABEL = { random: 'random', child: 'child', immigrant: 'immigrant', edited: 'edited', import: 'imported', autopilot: 'autopilot', default: 'fallback' };
-function nodeTitle(n) { return `Gen ${n.depth} · ${ORIGIN_LABEL[n.origin] || n.origin}${n.autopilot ? ' (autopilot)' : ''}`; }
+function nodeTitle(n) { return esc(`Gen ${n.depth | 0} · ${ORIGIN_LABEL[n.origin] || n.origin}${n.autopilot ? ' (autopilot)' : ''}`); }
 function showNodeCard(n) {
   const card = $('nodeCard');
   if (!n) { card.hidden = true; S.selNode = null; drawTreeSoon(); return; }
@@ -1459,6 +1479,7 @@ function buildGrid() {
   for (let i = 0; i < 9; i++) {
     const el = document.createElement('div');
     el.className = 'tile'; el.tabIndex = 0; el.dataset.slot = i;
+    el.title = `Hover or press ${i + 1} to play · click to pick · right-click to ban`;
     el.innerHTML = `<div class="tile-top"><span class="num">${i + 1}</span><span class="role"></span><span class="badges"></span></div>
       <canvas class="wave" aria-hidden="true"></canvas>
       <div class="tile-bot">
@@ -1575,8 +1596,8 @@ function refreshHeader() {
 }
 
 /* ---------- picks, stars, bans, favourites (D15, D19) ---------- */
-let saveGenT = 0;
-function saveGenSoon() { const g = S.gen; clearTimeout(saveGenT); saveGenT = setTimeout(() => DB.write({ generations: [g] }), 300); }
+let saveGenT = 0; const dirtyGens = new Set();
+function saveGenSoon(g = S.gen) { dirtyGens.add(g); clearTimeout(saveGenT); saveGenT = setTimeout(() => { const list = [...dirtyGens]; dirtyGens.clear(); DB.write({ generations: list }); }, 300); }
 function togglePick(i) {
   const g = S.gen, id = g.members[i], n = nodeOf(id);
   if (!n || S.busy) return;
@@ -1600,7 +1621,7 @@ function cycleStars(i) {
 function toggleBan(n) {
   if (!n) return;
   n.banned = !n.banned;
-  if (n.banned) for (const g of [S.gen]) { const k = g.picks.indexOf(n.id); if (k >= 0) { g.picks.splice(k, 1); delete g.stars[n.id]; saveGenSoon(); } }
+  if (n.banned) for (const g of S.gens.values()) { const k = g.picks.indexOf(n.id); if (k >= 0) { g.picks.splice(k, 1); delete g.stars[n.id]; saveGenSoon(g); } }
   S.session.bans = [...S.nodes.values()].filter(x => x.banned).map(x => x.id);
   DB.write({ nodes: [n], sessions: [S.session] });
   toast(n.banned ? 'Banned: children will steer away from it' : 'Unbanned');
@@ -1703,7 +1724,9 @@ function breed(opts = {}) {
   const g = S.gen;
   if (!g || !g.picks.length || S.busy) return Promise.resolve(null);
   if (allLocked()) { toast('All groups locked: children would equal the parent'); return Promise.resolve(null); }
-  return makeGeneration({ kind: 'breed', parentIds: [...g.picks], stars: { ...g.stars }, ...opts });
+  const picks = g.picks.filter(id => nodeOf(id) && !nodeOf(id).banned);
+  if (!picks.length) return Promise.resolve(null);
+  return makeGeneration({ kind: 'breed', parentIds: picks, stars: { ...g.stars }, ...opts });
 }
 function newRandom() { return makeGeneration({ kind: 'random' }); }
 function breedFromNode(n) {
@@ -1731,7 +1754,7 @@ function redo() { if (S.busy) return; const id = S.redo.pop(); if (id) setCurren
 /* ---------- settings panel ---------- */
 const LOCK_SVG = on => `<svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><rect x="1" y="6" width="10" height="7" rx="1.5" fill="currentColor"/><path d="${on ? 'M3 6V4a3 3 0 0 1 6 0v2' : 'M3 6V4a3 3 0 0 1 6 0'}" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
 let saveSessT = 0;
-function saveSettingsSoon() { clearTimeout(saveSessT); saveSessT = setTimeout(() => DB.write({ sessions: [S.session] }), 500); LS.set('sb.lastCategory', st().category); }
+function saveSettingsSoon() { const sess = S.session; clearTimeout(saveSessT); saveSessT = setTimeout(() => DB.write({ sessions: [sess] }), 500); LS.set('sb.lastCategory', st().category); }
 function renderSettings() {
   const s = st();
   $('adv').value = s.adventurousness; $('advOut').textContent = s.adventurousness.toFixed(2);
@@ -1761,6 +1784,8 @@ function initPanel() {
   $('bBreed').onclick = () => breed();
   $('bUndo').onclick = undo; $('bRedo').onclick = redo; $('bNew').onclick = newRandom;
   $('bPlayAll').onclick = () => { unlockAudio(); playAll(); };
+  $('bReplay').onclick = () => { unlockAudio(); S.playToken++; playSlot(S.focus); };
+  $('bStop').onclick = stopAll;
   $('bHelp').onclick = toggleHelp; $('bHelpClose').onclick = toggleHelp;
   $('bCopyCode').onclick = () => copyText(nodeOf(S.gen.members[S.focus]).code);
   $('bWav').onclick = () => exportWav(nodeOf(S.gen.members[S.focus]));
@@ -1799,6 +1824,7 @@ function lineageJSON() {
 }
 function exportLineage() { download(new Blob([JSON.stringify(lineageJSON(), null, 1)], { type: 'application/json' }), 'sound-breeder-lineage.json'); }
 async function importLineageFile(f) {
+  if (S.busy || S.ap.running) { toast('Wait for breeding or Autopilot to finish'); return; }
   try { await importLineage(JSON.parse(await f.text())); toast('Lineage imported as a new session'); }
   catch (e) { $('codeErr').textContent = 'Could not import lineage: ' + (e.message || e); }
 }
@@ -1806,9 +1832,9 @@ async function importLineage(j) {
   if (!j || j.format !== 'sound-breeder-lineage' || j.version !== 1 || !Array.isArray(j.nodes) || !Array.isArray(j.generations)) throw new Error('not a Sound Breeder lineage file');
   for (const n of j.nodes) decode(n.code);
   const map = new Map(); const nid = id => { if (!map.has(id)) map.set(id, uid(id && id[0] === 'g' ? 'g' : 'n')); return map.get(id); };
-  const sess = makeSessionRecord((j.session && j.session.name ? j.session.name + ' (imported)' : 'Imported'), j.session && j.session.settings);
+  const sess = makeSessionRecord((j.session && j.session.name ? String(j.session.name).slice(0, 60) + ' (imported)' : 'Imported'), sanitizeSettings(j.session && j.session.settings));
   const nodes = j.nodes.map((n, i) => ({ id: nid(n.id), sessionId: sess.id, code: n.code, parents: (n.parents || []).map(nid), depth: n.depth | 0, birthGenId: n.birthGenId ? nid(n.birthGenId) : null,
-    origin: n.origin || 'import', category: sess.settings.category, fav: !!n.fav, banned: !!n.banned, autopilot: !!n.autopilot, created: Date.now() + i * 1e-3 }));
+    origin: ORIGINS.includes(n.origin) ? n.origin : 'import', category: sess.settings.category, fav: !!n.fav, banned: !!n.banned, autopilot: !!n.autopilot, created: Date.now() + i * 1e-3 }));
   const gens = j.generations.map(g => ({ ...g, id: nid(g.id), sessionId: sess.id, prevGenId: g.prevGenId ? nid(g.prevGenId) : null, undoTo: g.undoTo ? nid(g.undoTo) : null,
     members: g.members.map(nid), parentIds: (g.parentIds || []).map(nid), picks: (g.picks || []).map(nid), stars: Object.fromEntries(Object.entries(g.stars || {}).map(([k, v]) => [nid(k), v])) }));
   sess.currentGenId = j.session && j.session.currentGenId ? nid(j.session.currentGenId) : gens[gens.length - 1].id;
@@ -1824,7 +1850,7 @@ function openInspector(n) {
   if (!n) return;
   const { q, seed } = genomeOf(n);
   S.ins = { src: n, q: Uint16Array.from(q), seed, dirty: false, r: audioOf(n) };
-  $('insSrc').textContent = nodeTitle(n);
+  $('insSrc').innerHTML = nodeTitle(n) + (S.gen.members.includes(n.id) ? '' : ` · Keep replaces tile ${S.focus + 1}`);
   const body = $('insBody');
   body.innerHTML = MODULES.map((m, mi) => `<div class="gmod"><h3>${m}</h3>${MODULE_GENES[mi].map(i => `<div class="grow"><label for="gs${i}">${GENES[i].id}</label><input type="range" id="gs${i}" data-i="${i}" min="0" max="65535" step="1" value="${q[i]}"><output id="go${i}">${fmtGene(i, q[i] / 65535)}</output></div>`).join('')}</div>`).join('');
   body.oninput = e => {
@@ -1848,12 +1874,14 @@ function renderDraft() {
 function closeInspector() { $('inspector').hidden = true; S.ins = null; }
 async function keepEdit() {
   const I = S.ins; if (!I || !I.dirty) return;
+  if (S.busy) { toast('Wait for the current breed to finish'); return; }
   clearTimeout(insT); renderDraft();
   const code = encode(I.q, I.seed);
   const genId = uid('g');
   const n = newNodeRecord(code, 'edited', [I.src.id], I.src.depth + 1, genId);
   const members = [...S.gen.members];
-  let slot = members.indexOf(I.src.id); if (slot < 0) slot = S.focus;
+  let slot = members.indexOf(I.src.id);
+  if (slot < 0) { slot = S.focus; toast(`Edited sound placed in slot ${slot + 1}`); }
   members[slot] = n.id;
   closeInspector();
   // makeGeneration assigns its own id; keep the node's birth generation in step with it.
@@ -1882,7 +1910,7 @@ function renderRef() {
   const box = $('refBox');
   if (!S.reference) { box.className = 'hint'; box.textContent = 'Drop a sound file on the page, or load one, to evolve towards it.'; $('bRefClear').hidden = true; refreshHeader(); return; }
   box.className = 'target';
-  box.innerHTML = `<button class="btn small" id="bRefPlay" title="Play target">▶</button><canvas id="refWave"></canvas><span>${S.reference.name.slice(0, 18)}</span>`;
+  box.innerHTML = `<button class="btn small" id="bRefPlay" title="Play target">▶</button><canvas id="refWave"></canvas><span>${esc(S.reference.name.slice(0, 18))}</span>`;
   $('bRefPlay').onclick = () => { unlockAudio(); playBuffer(S.reference); };
   setTimeout(() => drawWave($('refWave'), S.reference, 265), 0);
   $('bRefClear').hidden = false; refreshHeader();
@@ -1912,7 +1940,7 @@ async function runAutopilot() {
       if (b > best + 1e-6) { best = b; stale = 0; } else if (++stale >= 8) break;
     }
   } finally {
-    if (made) { S.gen.undoTo = startGen; S.redo = []; DB.write({ generations: [S.gen] }); }
+    if (made) { S.gen.undoTo = startGen; S.redo = []; saveGenSoon(S.gen); }
     S.ap.running = false;
     $('apStatus').textContent = made ? `Ran ${made} generations: ${start.toFixed(1)}% → ${best.toFixed(1)}%. Take over by ear; Undo returns to the grid before the run.` : 'Stopped.';
     refreshGrid(false);
@@ -1920,6 +1948,16 @@ async function runAutopilot() {
 }
 
 /* ---------- sessions ---------- */
+function sanitizeSettings(x) {
+  const o = {}; if (!x || typeof x !== 'object') return o;
+  if (typeof x.adventurousness === 'number') o.adventurousness = Math.max(0, Math.min(1, x.adventurousness));
+  if (['module', 'uniform', 'blend'].includes(x.mode)) o.mode = x.mode;
+  if (typeof x.immigrant === 'boolean') o.immigrant = x.immigrant;
+  if (CATEGORY_DEFS[x.category]) o.category = x.category;
+  if (Array.isArray(x.locks)) o.locks = x.locks.filter(id => LOCK_GROUPS.some(l => l.id === id));
+  if (typeof x.volume === 'number') o.volume = Math.max(0, Math.min(1, x.volume));
+  return o;
+}
 function makeSessionRecord(name, settings) {
   const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   s.locks = [...(s.locks || [])];
@@ -1929,10 +1967,12 @@ async function refreshSessionList() {
   if (DB.ok) S.sessions = await DB.all('sessions');
   if (!S.sessions.find(s => s.id === S.session.id)) S.sessions.push(S.session);
   S.sessions.sort((a, b) => a.created - b.created);
-  $('sessSel').innerHTML = S.sessions.map(s => `<option value="${s.id}" ${s.id === S.session.id ? 'selected' : ''}>${s.name}</option>`).join('');
+  $('sessSel').innerHTML = S.sessions.map(s => `<option value="${esc(s.id)}" ${s.id === S.session.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
 }
+const MEM_SESSIONS = new Map(); // memory-only mode: sessionId -> {nodes, gens}
 async function activateSession(sess, nodes, gens) {
   stopAll(); closeInspector(); showNodeCard(null);
+  if (S.session) MEM_SESSIONS.set(S.session.id, { nodes: [...S.nodes.values()], gens: [...S.gens.values()] });
   S.session = sess; S.nodes = new Map(nodes.map(n => [n.id, n])); S.gens = new Map(gens.map(g => [g.id, g])); S.redo = [];
   S.gen = S.gens.get(sess.currentGenId) || gens.sort((a, b) => b.created - a.created)[0] || null;
   rebuildRows();
@@ -1942,7 +1982,7 @@ async function activateSession(sess, nodes, gens) {
   refreshGrid(); renderFavs(); fitTree(); followLatest();
 }
 async function newSession() {
-  if (S.busy) return;
+  if (S.busy || S.ap.running) return;
   const n = S.sessions.length + 1;
   const sess = makeSessionRecord(`Session ${n}`, { category: LS.get('sb.lastCategory') || 'impacts', volume: st().volume });
   await DB.write({ sessions: [sess] });
@@ -1950,9 +1990,10 @@ async function newSession() {
   await activateSession(sess, [], []);
 }
 async function switchSession(id) {
-  if (S.busy || id === S.session.id) return;
+  if (S.busy || S.ap.running || id === S.session.id) { $('sessSel').value = S.session.id; return; }
   const sess = S.sessions.find(s => s.id === id); if (!sess) return;
-  const [nodes, gens] = await Promise.all([DB.bySession('nodes', id), DB.bySession('generations', id)]);
+  const mem = !DB.ok && MEM_SESSIONS.get(id);
+  const [nodes, gens] = mem ? [mem.nodes, mem.gens] : await Promise.all([DB.bySession('nodes', id), DB.bySession('generations', id)]);
   await activateSession(sess, nodes, gens);
 }
 
@@ -1972,7 +2013,8 @@ function toggleHelp() {
 }
 function onKey(e) {
   const t = e.target;
-  const inField = t && t.matches && t.matches('input, textarea, select');
+  const inField = t && t.matches && t.matches('input[type=text], input[type=number], input[type=search], input:not([type]), textarea, select');
+  const onSlider = t && t.matches && t.matches('input[type=range]');
   if (e.key === 'Escape') {
     stopAll(); S.ap.stop = true;
     if (!$('help').hidden) $('help').hidden = true;
@@ -1989,6 +2031,7 @@ function onKey(e) {
     return;
   }
   if (e.altKey) return;
+  if (onSlider && (e.code === 'Space' || e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End' || e.key.startsWith('Page'))) return;
   if (e.key === '?') { e.preventDefault(); toggleHelp(); return; }
   const dm = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (dm) {
@@ -2028,7 +2071,7 @@ window.__SB = Object.freeze({
   state: () => ({
     genId: S.gen && S.gen.id, depth: S.gen && S.gen.depth, members: S.gen ? S.gen.members.map(id => ({ id, ...nodeOf(id), features: undefined })) : [],
     picks: S.gen ? [...S.gen.picks] : [], stars: S.gen ? { ...S.gen.stars } : {}, settings: S.session ? JSON.parse(JSON.stringify(st())) : null,
-    busy: S.busy, lastBreed: { ...S.lastBreed }, nodeCount: S.nodes.size, genCount: S.gens.size, dbOk: DB.ok, sessionId: S.session && S.session.id,
+    busy: S.busy, lastBreed: { ...S.lastBreed }, readyAt: S.readyAt, nodeCount: S.nodes.size, genCount: S.gens.size, dbOk: DB.ok, sessionId: S.session && S.session.id,
     audioRunning: !!(S.ctx && S.ctx.state === 'running'), playing: !!S.voice, redo: S.redo.length,
   }),
   breed: () => breed(),
@@ -2047,7 +2090,7 @@ async function boot() {
   document.addEventListener('pointerdown', e => {
     if (S.unlocked) return;
     unlockAudio();
-    if (e.target.closest && e.target.closest('#grid')) S.swallowClick = true;
+    if (e.button === 0 && e.target.closest && e.target.closest('#grid')) S.swallowClick = true;
   }, true);
   document.addEventListener('click', e => { if (S.swallowClick) { S.swallowClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
   document.addEventListener('keydown', e => { if (!S.unlocked) unlockAudio(); onKey(e); });
@@ -2077,8 +2120,10 @@ async function boot() {
   }
   S.sessions = [sess];
   await activateSession(sess, nodes, gens);
+  S.readyAt = performance.now();
   const h = decodeURIComponent(location.hash.slice(1));
   if (/^SB\d+-/.test(h)) {
+    history.replaceState(null, '', location.pathname + location.search); // so a reload does not import it again
     try { await importCode(h); toast('Loaded the sound from the link'); }
     catch (e) { $('codeErr').textContent = e.message; }
   }
