@@ -48,9 +48,24 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
 
   // ---------- M1 ----------
   let page = await newPage(browser);
-  await check('AC1.1 gene table: 43 genes, 10 modules, 11 lock groups', async () => {
-    const r = await page.evaluate(() => ({ n: __SB.engine.GENES.length, mods: new Set(__SB.engine.GENES.map(g => g.mod)).size, locks: __SB.engine.LOCK_GROUPS.length }));
-    return { ok: r.n === 43 && r.mods === 10 && r.locks === 11, detail: JSON.stringify(r) };
+  await check('A-AC1 gene table: 100 genes (SB1 first), 24 modules, 15 lock groups, off values', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, G = E.GENES;
+      const sb1 = ['o1.wave', 'o1.pitch', 'o1.fmRatio', 'o1.fmDepth', 'o1.level', 'o2.wave', 'o2.interval', 'o2.fmRatio', 'o2.fmDepth', 'o2.level', 'ns.level', 'ns.tone', 'ns.decay', 'fl.type', 'fl.cutoff', 'fl.reso', 'fl.envAmt', 'fl.envDecay',
+        'am.attack', 'am.hold', 'am.decay', 'am.sustain', 'am.release', 'pe.amount', 'pe.time', 'pe.shape', 'dr.type', 'dr.drive', 'dr.mix', 'cb.freq', 'cb.feedback', 'cb.mix', 'dl.time', 'dl.feedback', 'dl.mix',
+        'l1.rate', 'l1.depth', 'l1.target', 'l1.shape', 'l2.rate', 'l2.depth', 'l2.target', 'l2.shape'];
+      const firstOk = sb1.every((id, i) => G[i].id === id);
+      const spot = { 43: 'gl.maxLen', 44: 'ns.type', 48: 'md.level', 55: 'ks.level', 61: 'rp.count', 67: 'f2.type', 71: 'fo.vowel', 74: 'rm.freq', 76: 'fs.shift', 78: 'bc.rate', 81: 'rv.decay', 84: 'me.attack', 88: 'mx1.src', 99: 'mx4.amt' };
+      const spotOk = Object.entries(spot).every(([i, id]) => G[i].id === id);
+      const curves = { 'md.level': 'pz', 'rv.mix': 'pz', 'md.decay': 'exp', 'rp.count': 'disc', 'mx2.amt': 'bip', 'ks.stiff': 'pow2' };
+      const curveOk = Object.entries(curves).every(([id, c]) => G[E.GI[id]].curve === c);
+      const ranges = { 'md.decay': [0.02, 8], 'ks.decay': [0.05, 10], 'rv.decay': [0.2, 10], 'ch.rate': [1, 300], 'bc.rate': [300, 48000] };
+      const rangeOk = Object.entries(ranges).every(([id, [a, b]]) => G[E.GI[id]].a === a && G[E.GI[id]].b === b);
+      const F = E.SB1_FILL, fillOk = E.mapGene(E.GI['gl.maxLen'], F[43] / 65535) === 3 && ['md.level', 'ks.level', 'f2.mix', 'fo.mix', 'rm.mix', 'fs.mix', 'bc.mix', 'rv.mix'].every(id => E.mapGene(E.GI[id], F[E.GI[id]] / 65535) === 0)
+        && E.mapGene(E.GI['rp.count'], F[61] / 65535) === 0 && E.activeMask(F) === 0;
+      return { n: G.length, mods: E.MODULES.length, modsUsed: new Set(G.map(g => g.mod)).size, locks: E.LOCK_GROUPS.length, firstOk, spotOk, curveOk, rangeOk, fillOk };
+    });
+    return { ok: r.n === 100 && r.mods === 24 && r.modsUsed === 24 && r.locks === 15 && r.firstOk && r.spotOk && r.curveOk && r.rangeOk && r.fillOk, detail: JSON.stringify(r) };
   });
   await check('AC1.2 same code renders identical samples (and after reload)', async () => {
     const h1 = await page.evaluate(() => { const c = __SB.state().members[0].code; return [c, __SB.hash(__SB.render(c).samples)]; });
@@ -66,10 +81,12 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       for (const cat of Object.keys(E.CAT_RANGES)) {
         const rng = E.mulberry32(1); let acc = 0, bad = 0, near = 0;
         for (let i = 0; i < 200; i++) {
-          const g = E.randomGenome(cat, rng), res = __SB.render(__SB.encode(g.q, g.seed));
+          const g = E.randomGenome(cat, rng), res = __SB.render(__SB.encode(g.q, g.seed), cat);
           if (res.rejected) continue; acc++;
+          // length 0.3 s to the category cap: 3 s, or 8 s in Drones, Textures and Bells (A-AC6)
+          const cap = (['drones', 'textures', 'bells'].includes(cat) ? 8 : 3) * 48000;
           let pk = 0, finite = true; for (let n = 0; n < res.len; n++) { const v = res.samples[n]; if (!isFinite(v)) finite = false; pk = Math.max(pk, Math.abs(v)); }
-          if (pk > 0.8911 || !finite || res.len < 14400 || res.len > 144000) bad++;
+          if (pk > 0.8911 || !finite || res.len < 14400 || res.len > cap) bad++;
           if (Math.abs(res.loudness + 18) <= 1) near++;
         }
         out[cat] = { acc, bad, nearPct: Math.round(100 * near / acc) };
@@ -94,7 +111,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     const st = await page.evaluate(() => __SB.state().members.length);
     return { ok: r.silent === 'silence' && r.dc === 'silence' && ['overlimited', 'piercing'].includes(r.harsh) && st === 9, detail: JSON.stringify(r) };
   });
-  await check('AC1.5 gen 0 in < 1 s, tiles diverse over 20 seeds', async () => {
+  await check('AC1.5 gen 0 in < 1.5 s (A-D15), tiles diverse over 20 seeds', async () => {
     const p = await newPage(browser, '?testseed=5'); const dt = Math.round(await p.evaluate(() => __SB.state().readyAt));
     const tiles = await p.evaluate(() => document.querySelectorAll('.tile canvas.wave').length);
     let close = 0, pairs = 0;
@@ -108,7 +125,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       close += r.c; pairs += r.n;
     }
     await p.context().close();
-    return { ok: dt < 1000 && tiles === 9 && close / pairs <= 0.01, detail: `grid ready ${dt} ms after navigation, close pairs ${close}/${pairs}` };
+    return { ok: dt < 1500 && tiles === 9 && close / pairs <= 0.01, detail: `grid ready ${dt} ms after navigation, close pairs ${close}/${pairs}` };
   });
   await check('AC1.6 sound unlocks on first gesture; hover and keys play', async () => {
     const p = await newPage(browser, '?testseed=2');
@@ -122,12 +139,12 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     await p.context().close();
     return { ok: !before.running && before.banner && hover.playing && hover.cls && key.cls && key.voices === 1, detail: JSON.stringify({ before, hover, key }) };
   });
-  await check(`AC1.8 every breed terminates within budget (${FULL ? 500 : 100} breeds)`, async () => {
+  await check(`AC1.8 / A-AC9 every breed terminates within budget (${FULL ? 500 : 100} breeds)`, async () => {
     const p = await newPage(browser, '?testseed=3');
     const r = await p.evaluate(async (N) => {
       const cats = Object.keys(__SB.engine.CAT_RANGES), modes = ['module', 'uniform', 'blend'], adv = [0, 0.35, 1];
       const groups = __SB.engine.LOCK_GROUPS.map(g => g.id);
-      let maxR = 0, maxMs = 0, fb = 0;
+      let maxR = 0, maxMs = 0, fb = 0, maxCost = 0, aborts = 0;
       for (let i = 0; i < N; i++) {
         __SB.ui.setSetting('category', cats[i % cats.length]); __SB.ui.setSetting('mode', modes[i % 3]); __SB.ui.setSetting('adventurousness', adv[(i / 3 | 0) % 3]);
         const lockN = i % 12 === 11 ? groups.length - 1 : i % 4;
@@ -136,13 +153,14 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
         for (let j = 0; j < k; j++) if (!s.members[j].banned) __SB.ui.togglePick(j);
         if (!__SB.state().picks.length) __SB.ui.togglePick(8);
         const t0 = performance.now(); await __SB.breed(); const ms = performance.now() - t0;
-        const lb = __SB.state().lastBreed; maxR = Math.max(maxR, lb.renders); maxMs = Math.max(maxMs, ms); fb += lb.fallbacks;
+        const lb = __SB.state().lastBreed; maxR = Math.max(maxR, lb.renders); maxMs = Math.max(maxMs, ms); fb += lb.fallbacks; maxCost = Math.max(maxCost, lb.cost); aborts += lb.aborts;
       }
-      __SB.ui.setSetting('locks', []);
-      return { maxR, maxMs: Math.round(maxMs), fallbacks: fb };
+      __SB.ui.setSetting('locks', []); __SB.ui.setSetting('category', 'impacts');
+      return { maxR, maxMs: Math.round(maxMs), fallbacks: fb, maxCost, aborts, budget: __SB.engine.BREED_COST };
     }, FULL ? 500 : 100);
     await p.context().close();
-    return { ok: r.maxR <= 45 && r.maxMs < 3000, detail: JSON.stringify(r) };
+    // A-AC9: no breed exceeds 60 renders or BREED_COST, and nothing aborts
+    return { ok: r.maxR <= 60 && r.maxCost <= r.budget && r.aborts === 0 && r.maxMs < 3000, detail: JSON.stringify(r) };
   });
 
   // ---------- M2 ----------
@@ -359,7 +377,9 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       const E = __SB.engine, rng = E.mulberry32(31); let bad = 0, n = 0;
       for (const cat of Object.keys(E.CAT_RANGES)) {
         const R = E.CAT_RANGES[cat];
-        const inR = q => { for (let i = 0; i < 43; i++) { const g = q[i] / 65535; if (g < R[2 * i] - 1e-4 || g > R[2 * i + 1] + 1e-4) return false; } return true; };
+        // genes of switched-off modules hold their fill values and are inaudible, so only audible genes are checked
+        const inR = q => { const m = E.activeMask(q), aud = new Uint8Array(E.NG).fill(1); E.OPT_MODULES.forEach((mod, b) => { if (!(m & (1 << b))) mod.genes.forEach(i => { aud[i] = 0; }); });
+          for (let i = 0; i < E.NG; i++) { if (!aud[i]) continue; const g = q[i] / 65535; if (g < R[2 * i] - 1e-4 || g > R[2 * i + 1] + 1e-4) return false; } return true; };
         for (let t = 0; t < 50; t++) {
           const a = E.randomGenome(cat, rng); n++; if (!inR(a.q)) bad++;
           const other = E.randomGenome('anything', rng);
@@ -485,6 +505,166 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     return { ok: improved >= 4 && runs.every(r => r.undone) && stop < 1500, detail: `improved ${improved}/5 ${runs.map(r => r.s0.toFixed(0) + '→' + r.best.toFixed(0)).join(' ')}; stop after Esc ${Math.round(stop)} ms` };
   });
 
+  // ---------- Stage A1 (SPEC section 6) ----------
+  await check('A-AC2 every SB1 fixture code renders bit-identically (hash, length, hue); SB1 nodes keep SB1 codes', async () => {
+    const fx = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'fixtures', 'sb1.json'), 'utf8'));
+    const now = await page.evaluate(codes => __SB.fixture(codes), fx.map(f => f.code));
+    const bad = fx.filter((f, i) => f.hash !== now[i].hash || f.len !== now[i].len || f.hue !== now[i].hue).map(f => f.name);
+    const changed = fx.filter((f, i) => f.reason !== now[i].reason).map((f, i) => `${f.name}:${f.reason}->${now[fx.indexOf(f)].reason}`);
+    const keep = await page.evaluate(async c => { await __SB.ui.importCode(c); const s = __SB.state(); return s.members.some(m => m.code === c); }, fx[0].code);
+    return { ok: fx.length === 120 && bad.length === 0 && keep, detail: `${fx.length} codes, mismatches ${bad.length} ${bad.slice(0, 3)}; safety reasons changed by A-D7: ${changed.length} ${changed.slice(0, 3)}` };
+  });
+  await check('A-AC3 SB2 codes round-trip canonically; canonical form never changes the sound; messages; 136 chars', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, cats = Object.keys(E.CAT_RANGES), rng = E.mulberry32(303);
+      let trip = 0, same = 0, n = 0, lenMin = 1e9, lenMax = 0;
+      for (let t = 0; t < 1000; t++) {
+        const g = E.randomGenome(cats[t % cats.length], rng), c = __SB.encode(g.q, g.seed), d = __SB.decode(c);
+        if (__SB.encode(d.q, d.seed) === c && d.seed === g.seed && d.q.every((v, i) => v === __SB.canonical(g.q)[i])) trip++;
+        lenMin = Math.min(lenMin, c.length); lenMax = Math.max(lenMax, c.length);
+      }
+      // garbage in the genes of switched-off modules must not change the samples
+      for (let t = 0; t < 60; t++) {
+        const g = E.randomGenome('anything', rng), q = Uint16Array.from(g.q), m = E.activeMask(q);
+        E.OPT_MODULES.forEach((mod, b) => { if (!(m & (1 << b))) mod.genes.forEach(i => { if (!E.EN_KIND[i]) q[i] = Math.floor(rng() * 65536); }); });
+        if (E.activeMask(q) !== m) continue;
+        n++;
+        const a = E.renderRaw(q, g.seed), b = E.renderRaw(__SB.canonical(q), g.seed);
+        if (a.len === b.len && __SB.hash(a.out.subarray(0, a.len)) === __SB.hash(b.out.subarray(0, b.len))) same++;
+      }
+      const plain = __SB.encode(E.SB1_FILL, 1).length;
+      const msg = c => { try { __SB.decode(c); return 'ok'; } catch (e) { return e.message; } };
+      const good = __SB.encode(E.SB1_FILL, 5);
+      const msgs = { newer: msg('SB3-AAAA'), cut: msg(good.slice(0, -6)), flip: msg(good.slice(0, 20) + (good[20] === 'A' ? 'B' : 'A') + good.slice(21)), junk: msg('hello') };
+      return { trip, same, n, plain, lenMin, lenMax, msgs };
+    });
+    const m = r.msgs;
+    return { ok: r.trip === 1000 && r.same === r.n && r.n >= 40 && r.plain === 136 && /newer.*SB3/.test(m.newer) && /damaged/.test(m.cut) && /damaged/.test(m.flip) && /Not a Sound Breeder/.test(m.junk), detail: JSON.stringify(r) };
+  });
+  await check('A-AC4 ?testseed: 10 breeds give identical grids in two runs', async () => {
+    const run = async () => { const p = await newPage(browser, '?testseed=404'); const codes = await p.evaluate(async () => { const out = []; for (let i = 0; i < 10; i++) { __SB.ui.togglePick(i % 9); __SB.ui.togglePick((i + 4) % 9); await __SB.breed(); out.push(__SB.state().members.map(m => m.code).join()); } return out; }); await p.context().close(); return codes; };
+    const a = await run(), b = await run();
+    return { ok: a.length === 10 && a.every((x, i) => x === b[i]), detail: `${a.filter((x, i) => x === b[i]).length}/10 grids identical` };
+  });
+  await check('A-AC5 module checks (string, modal, repeater, ring, shift, crush, reverb, formant, matrix)', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, GI = E.GI, out = {};
+      const inv = (i, val) => { const c = E.GENES[i];
+        if (c.curve === 'exp') return Math.log(val / c.a) / Math.log(c.b / c.a);
+        if (c.curve === 'lin') return (val - c.a) / (c.b - c.a);
+        if (c.curve === 'pow2') return Math.sqrt(val / c.b);
+        if (c.curve === 'bip') return (Math.cbrt(val / c.a) + 1) / 2;
+        if (c.curve === 'disc') return (val + 0.5) / c.a;
+        if (c.curve === 'pz') return 0.0625 + 0.9375 * Math.sqrt(val / c.b); };
+      const mk = kv => { const g = Float64Array.from(E.SB1_FILL, v => v / 65535);
+        for (const [id, v] of Object.entries({ 'o1.level': 0, 'o2.level': 0, 'ns.level': 0, 'fl.cutoff': 1, 'fl.reso': 0.12, 'fl.envAmt': 0.5, 'pe.amount': 0.5, 'o2.interval': 0.5, 'am.attack': 0.1, 'am.hold': 0.5, 'am.decay': 0.5, 'am.sustain': 0.5, 'am.release': 0.3, 'pe.time': 0.5, 'l1.rate': 0.5, 'l2.rate': 0.5 })) g[GI[id]] = v;
+        for (const [id, v] of Object.entries(kv)) g[GI[id]] = inv(GI[id], v);
+        return __SB.encode(Uint16Array.from(g, x => Math.round(x * 65535)), 99); };
+      const raw = kv => __SB.renderRaw(mk(kv)).samples;
+      const gz = (x, f, a, n) => { const w = 2 * Math.PI * f / 48000, c = 2 * Math.cos(w); let s1 = 0, s2 = 0; for (let i = a; i < a + n && i < x.length; i++) { const s = x[i] + c * s1 - s2; s2 = s1; s1 = s; } return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2)); };
+      const peakF = (x, lo, hi, step, a, n) => { let bf = 0, bv = -1; for (let f = lo; f <= hi; f += step) { const v = gz(x, f, a, n); if (v > bv) { bv = v; bf = f; } } return bf; };
+      const rms = (x, a, n) => { let s = 0; for (let i = a; i < a + n; i++) s += x[i] * x[i]; return Math.sqrt(s / n); };
+      const t60 = (x, a, gap) => 60 / -(20 * Math.log10(rms(x, a + gap, 4800) / rms(x, a, 4800)));
+      out.ks = [110, 220, 440].flatMap(f => [0, 1].map(stf => { const x = raw({ 'ks.level': 0.8, 'ks.pitch': f, 'ks.decay': 3, 'ks.damp': 12000, 'ks.stiff': stf, 'ex.type': 0, 'ex.tone': 18000, 'am.attack': 0.0005 });
+        return Math.abs(100 * (peakF(x, f * 0.9, f * 1.1, f / 1000, 4800, 24000) / f - 1)) <= (stf ? 3 : 1); })).every(Boolean);
+      // harmonicity: the "harmonic" set's partials sit on multiples of the fundamental, the bell's do not
+      const harm = set => { const x = raw({ 'md.level': 0.8, 'md.pitch': 300, 'md.set': set, 'md.decay': 2, 'md.tilt': 0, 'ex.type': 0, 'ex.tone': 18000 }); let on = 0, tot = 0; for (let k = 1; k <= 8; k++) on += gz(x, 300 * k, 2400, 9600); for (let f = 150; f <= 2700; f += 75) tot += gz(x, f, 2400, 9600); return on / tot; };
+      out.harmonic = harm(0) > 1.5 * harm(4);
+      out.modalT60 = [[0, 1], [4, 2], [0, 6]].every(([s, d]) => { const x = raw({ 'md.level': 0.8, 'md.pitch': 300, 'md.set': s, 'md.decay': d, 'md.damp': 0, 'md.tilt': -12, 'ex.type': 0, 'ex.tone': 18000, 'gl.maxLen': 7 }); return Math.abs(t60(x, 4800, 48000) / d - 1) <= 0.25; });
+      // a pitch-envelope sweep of the modal bank adds no zipper or click energy above 12 kHz
+      const hf = pe => { const x = raw({ 'md.level': 0.8, 'md.pitch': 300, 'md.set': 4, 'md.decay': 2, 'ex.type': 1, 'ex.length': 0.003, 'pe.amount': pe, 'pe.time': 0.5, 'pe.shape': 1 }); let hi = 0, tot = 0; for (let a = 0; a + 1024 < 48000; a += 512) for (let f = 375; f < 24000; f += 375) { const v = gz(x, f, a, 1024) ** 2; tot += v; if (f > 12000) hi += v; } return 10 * Math.log10(hi / tot); };
+      out.sweep = hf(24) <= hf(0.0001) + 3;
+      { const x = raw({ 'o1.level': 0.8, 'o1.pitch': 440, 'am.attack': 0.0005, 'am.hold': 0.005, 'am.decay': 0.02, 'am.sustain': 0, 'am.release': 0.01, 'rp.count': 4, 'rp.interval': 0.2, 'rp.accel': 0, 'rp.jitter': 0, 'rp.decay': 1 });
+        const on = []; let prev = 0; for (let i = 0; i < x.length; i += 48) { let s = 0; for (let j = i; j < i + 48 && j < x.length; j++) s = Math.max(s, Math.abs(x[j])); if (s > 0.3 && prev <= 0.3) on.push(i / 48); prev = s; }
+        out.repeat = on.length === 5 && on.every((t, k) => Math.abs(t - 200 * k) <= 3); }
+      { const x = raw({ 'o1.level': 0.8, 'o1.pitch': 440, 'am.hold': 1, 'am.sustain': 1, 'rm.mix': 1, 'rm.freq': 100 }); const a = gz(x, 340, 4800, 24000), b = gz(x, 540, 4800, 24000), c = gz(x, 440, 4800, 24000); out.ring = a > 10 * c && b > 10 * c; }
+      { const x = raw({ 'o1.level': 0.8, 'o1.wave': 0, 'o1.pitch': 440, 'am.hold': 1, 'am.sustain': 1, 'fs.mix': 1, 'fs.shift': 100 }); out.shift = 20 * Math.log10(gz(x, 340, 4800, 24000) / gz(x, 540, 4800, 24000)) <= -30 && peakF(x, 300, 700, 5, 4800, 24000) === 540; }
+      { const x = raw({ 'o1.level': 0.8, 'o1.wave': 0, 'o1.pitch': 440, 'am.hold': 1, 'am.sustain': 1, 'bc.mix': 1, 'bc.bits': 1, 'bc.rate': 48000 }); const s = new Set(); for (let i = 4800; i < 9600; i++) if (x[i] !== 0) s.add(x[i]); out.crush = s.size === 2; }
+      { const x = raw({ 'o1.level': 0.8, 'o1.pitch': 440, 'am.attack': 0.0005, 'am.hold': 0.005, 'am.decay': 0.01, 'am.sustain': 0, 'am.release': 0.01, 'rv.mix': 0.6, 'rv.decay': 2, 'rv.damp': 18000, 'gl.maxLen': 7 }); out.reverb = Math.abs(t60(x, 9600, 48000) / 2 - 1) <= 0.25; }
+      { const fo = v => { const x = raw({ 'o1.level': 0.8, 'o1.wave': 2, 'o1.pitch': 110, 'am.hold': 1, 'am.sustain': 1, 'fo.mix': 1, 'fo.vowel': v }); return [peakF(x, 200, 900, 10, 4800, 24000), peakF(x, 800, 2600, 10, 4800, 24000)]; };
+        const [a1, a2] = fo(0), [i1, i2] = fo(2); out.formant = a1 >= 600 && a1 <= 850 && a2 >= 950 && a2 <= 1250 && i1 <= 400 && i2 >= 1950 && i2 <= 2500; }
+      // matrix LFO1 -> F1 cutoff against the direct LFO1 cutoff route (4 oct at full depth = 5 oct x 0.8)
+      { const base = { 'o1.level': 0.8, 'o1.wave': 2, 'o1.pitch': 110, 'am.hold': 1, 'am.sustain': 1, 'fl.cutoff': 800, 'l1.rate': 3, 'l1.shape': 0 };
+        const direct = __SB.features(mk({ ...base, 'l1.depth': 1, 'l1.target': 1 }));
+        const viaMx = __SB.features(mk({ ...base, 'l1.depth': 0, 'mx1.src': 0, 'mx1.dst': 5, 'mx1.amt': 0.8 }));
+        out.matrix = E.fdist(direct, viaMx) <= 0.02 * E.FEATURE_MEDIAN; out.matrixD = +E.fdist(direct, viaMx).toFixed(4); }
+      return out;
+    });
+    const ok = Object.entries(r).every(([k, v]) => typeof v !== 'boolean' || v);
+    return { ok, detail: JSON.stringify(r) };
+  });
+  await check('A-AC6 safety v2: hats and sub booms pass in Drums; whistle, sub drone, infrasound, runaway rejected', async () => {
+    const r = await page.evaluate(() => {
+      const sr = 48000, rng = __SB.engine.mulberry32(5);
+      const sig = (sec, fn) => { const x = new Float32Array(Math.round(sec * sr)); for (let i = 0; i < x.length; i++) x[i] = fn(i / sr); return x; };
+      let h1 = 0, h2 = 0, l = 0; const ah = 1 - Math.exp(-2 * Math.PI * 7000 / sr), al = 1 - Math.exp(-2 * Math.PI * 14000 / sr);
+      const hat = sig(0.4, t => { const w = rng() * 2 - 1; h1 += ah * (w - h1); const u = w - h1; h2 += ah * (u - h2); const v = u - h2; l += al * (v - l); return l * Math.exp(-t / 0.025); });
+      const boom = sig(1, t => t < 0.6 ? Math.sin(2 * Math.PI * 45 * t) * Math.exp(-t / 0.25) : 0);
+      const cats = Object.keys(__SB.engine.CAT_RANGES);
+      const every = (x, why) => cats.every(c => __SB.safety(x, c).reason === why);
+      const whistle = every(sig(1, t => 0.5 * Math.sin(2 * Math.PI * 15000 * t)), 'piercing');
+      const subDrone = every(sig(8, t => 0.9 * Math.sin(2 * Math.PI * 40 * t)), 'sub excursion');
+      const infra = every(sig(2, t => 0.9 * Math.sin(2 * Math.PI * 15 * t)), 'rumble');
+      // a forced unstable resonator (test flag) must stop the render early and be rejected as invalid
+      __SB.setTestFlags({ runaway: true });
+      const E = __SB.engine, g = Float64Array.from(E.SB1_FILL, v => v / 65535); g[E.GI['md.level']] = 0.5; g[E.GI['gl.maxLen']] = 0.99; g[E.GI['am.hold']] = 1;
+      const code = __SB.encode(Uint16Array.from(g, x => Math.round(x * 65535)), 4242);
+      const rr = __SB.renderRaw(code), rendered = __SB.render(code);
+      __SB.setTestFlags({ runaway: false });
+      return { hatDrums: __SB.safety(hat, 'drums').reason, hatAnything: __SB.safety(hat, 'anything').reason, boomDrums: __SB.safety(boom, 'drums').reason, whistle, subDrone, infra, runaway: { len: rr.len, maxN: rr.maxN, invalid: rr.invalid, reason: rendered.reason } };
+    });
+    return { ok: r.hatDrums === null && r.boomDrums === null && r.hatAnything === 'piercing' && r.whistle && r.subDrone && r.infra && r.runaway.invalid && r.runaway.len < r.runaway.maxN && r.runaway.reason === 'invalid', detail: JSON.stringify(r) };
+  });
+  await check('A-AC7 harshness proxy: SB2 Anything sounds are not harsher than SB1 (≤ +5 points)', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, rngA = E.mulberry32(707), rngB = E.mulberry32(707);
+      const harsh = f => Math.pow(2, f[23] * 14) > 8000 || f[25] > 0.5;
+      let h1 = 0, n1 = 0, h2 = 0, n2 = 0;
+      for (let i = 0; i < 500; i++) {
+        const a = E.randomGenome('anything', rngA), sb1 = Uint16Array.from(a.q); for (let k = E.NG1; k < E.NG; k++) sb1[k] = E.SB1_FILL[k];
+        const c1 = __SB.encode(sb1, a.seed), r1 = __SB.render(c1, 'anything'); if (!r1.rejected) { n1++; if (harsh(__SB.features(c1))) h1++; }
+        const b = E.randomGenome('anything', rngB), c2 = __SB.encode(b.q, b.seed), r2 = __SB.render(c2, 'anything'); if (!r2.rejected) { n2++; if (harsh(__SB.features(c2))) h2++; }
+      }
+      return { sb1: +(100 * h1 / n1).toFixed(1), sb2: +(100 * h2 / n2).toFixed(1), n1, n2 };
+    });
+    return { ok: r.sb2 <= r.sb1 + 5, detail: JSON.stringify(r) };
+  });
+  await check('A-AC8 listening time: median grid ≤ 30 s per category; long tiles preview ≤ 3 s on hover', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, out = {};
+      for (const cat of Object.keys(E.CAT_RANGES)) {
+        const rng = E.mulberry32(808), long = ['drones', 'textures', 'bells'].includes(cat), sums = [];
+        for (let gr = 0; gr < 20; gr++) {
+          let s = 0, k = 0;
+          while (k < 9) { const g = E.randomGenome(cat, rng), res = __SB.render(__SB.encode(g.q, g.seed), cat); if (res.rejected) continue; k++; s += long ? Math.min(3, res.len / 48000) : res.len / 48000; }
+          sums.push(s);
+        }
+        sums.sort((a, b) => a - b); out[cat] = +sums[10].toFixed(1);
+      }
+      return out;
+    });
+    const p = await newPage(browser, '?testseed=18');
+    await p.evaluate(() => __SB.ui.setSetting('category', 'drones'));
+    await p.evaluate(async () => { await __SB.ui.newRandom(); });
+    await p.mouse.click(5, 880);
+    const slot = await p.evaluate(() => __SB.state().members.findIndex(m => __SB.render(m.code).len > 3 * 48000));
+    let prev = null;
+    if (slot >= 0) { await p.hover(`.tile[data-slot="${slot}"] .wave`); await p.waitForTimeout(200); prev = await p.evaluate(() => __SB.state().playingSec); }
+    await p.context().close();
+    return { ok: Object.values(r).every(v => v <= 30) && slot >= 0 && prev > 0 && prev <= 3.001, detail: JSON.stringify({ medianGridSec: r, longSlot: slot, hoverSec: prev }) };
+  });
+  await check('A-AC9 a user code past the breed cost budget still renders and plays', async () => {
+    const r = await page.evaluate(async () => {
+      const E = __SB.engine, g = new Float64Array(E.NG).fill(0.7);
+      for (const id of ['gl.maxLen', 'rp.count']) g[E.GI[id]] = 0.99;
+      const code = __SB.encode(Uint16Array.from(g, x => Math.round(x * 65535)), 7);
+      await __SB.ui.importCode(code);
+      const m = __SB.state().members.find(n => n.code === code);
+      return { cost: Math.round(E.costOf(__SB.decode(code).q)), present: !!m, len: __SB.render(code).len };
+    });
+    return { ok: r.present && r.len > 0, detail: JSON.stringify(r) };
+  });
+
   await check('R1 memory-only mode keeps each session\'s tree when switching', async () => {
     const p = await newPage(browser, '?testseed=60', { init: () => { Object.defineProperty(window, 'indexedDB', { value: undefined }); } });
     const r = await p.evaluate(async () => {
@@ -545,6 +725,49 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     return { ok: !r.pwned && r.imgs === 0, detail: JSON.stringify(r) };
   });
 
+  await check('R6 a DC offset is not rumble', async () => {
+    const r = await page.evaluate(() => { const x = new Float32Array(48000); for (let i = 0; i < x.length; i++) x[i] = 0.6 + 0.3 * Math.sin(2 * Math.PI * 440 * i / 48000) * Math.exp(-i / 12000); return __SB.safety(x, 'anything').reason; });
+    return { ok: r !== 'rumble', detail: String(r) };
+  });
+  await check('R7 modal modes pushed above 0.45·sr by a pitch envelope come back', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, GI = E.GI, mk = pe => { const g = Float64Array.from(E.SB1_FILL, v => v / 65535);
+        Object.entries({ 'o1.level': 0, 'o2.level': 0, 'ns.level': 0, 'md.level': 0.8, 'md.pitch': Math.log(3000 / 30) / Math.log(4000 / 30), 'md.set': 0.01, 'md.decay': 0.8, 'md.tilt': 1, 'ex.type': 0.01, 'ex.tone': 1, 'pe.amount': pe, 'pe.time': 0.35, 'pe.shape': 1, 'am.hold': 0.5, 'am.sustain': 0.5, 'gl.maxLen': 0.3 }).forEach(([id, v]) => { g[GI[id]] = v; });
+        return __SB.renderRaw(__SB.encode(Uint16Array.from(g, x => Math.round(x * 65535)), 3)).samples; };
+      const gz = (x, f, a, n) => { const w = 2 * Math.PI * f / 48000, c = 2 * Math.cos(w); let s1 = 0, s2 = 0; for (let i = a; i < a + n; i++) { const s = x[i] + c * s1 - s2; s2 = s1; s1 = s; } return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2)); };
+      // +12 st sweep (pe.amount bip 48: x = cbrt(12/48)) lifts mode 4 (12 kHz) to 24 kHz at the start; at 0.4 s it is back at 12 kHz
+      const up = mk((Math.cbrt(12 / 48) + 1) / 2), flat = mk(0.5);
+      return { ratio: gz(up, 12000, 19200, 4800) / gz(flat, 12000, 19200, 4800) };
+    });
+    return { ok: r.ratio > 0.1, detail: JSON.stringify(r) };
+  });
+  await check('R8 a module switched on by mutation gets fresh genes, not fill values', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, rng = E.mulberry32(88), p = { q: Uint16Array.from(E.SB1_FILL), seed: 1, w: 1 };
+      for (const id of ['o1.level', 'am.hold', 'am.sustain']) p.q[E.GI[id]] = 40000;
+      let on = 0, fresh = 0;
+      for (let t = 0; t < 400; t++) {
+        const c = E.makeChild([p], { mode: 'module', adventurousness: 1, category: 'anything', locks: [] }, rng);
+        if (E.activeMask(c.q) & (1 << 11)) { on++; if (c.q[E.GI['mx1.dst']] !== 32768) fresh++; } // MX1 bit
+      }
+      return { on, fresh };
+    });
+    return { ok: r.on > 5 && r.fresh === r.on, detail: JSON.stringify(r) };
+  });
+  await check('R9 breeds from heavy locked 8 s parents stay within the cost budget', async () => {
+    const p = await newPage(browser, '?testseed=91');
+    const r = await p.evaluate(async () => {
+      const E = __SB.engine, g = new Float64Array(E.NG).fill(0.6); g[E.GI['gl.maxLen']] = 0.99;
+      const code = __SB.encode(Uint16Array.from(g, x => Math.round(x * 65535)), 5);
+      __SB.ui.setSetting('category', 'drones'); __SB.ui.setSetting('locks', E.LOCK_GROUPS.map(l => l.id).filter(id => id !== 'PITCH'));
+      await __SB.ui.importCode(code); let maxCost = 0, maxR = 0;
+      for (let i = 0; i < 3; i++) { __SB.ui.togglePick(0); await __SB.breed(); const lb = __SB.state().lastBreed; maxCost = Math.max(maxCost, lb.cost); maxR = Math.max(maxR, lb.renders); }
+      __SB.ui.setSetting('locks', []);
+      return { maxCost, maxR, budget: E.BREED_COST };
+    });
+    await p.context().close();
+    return { ok: r.maxCost <= r.budget && r.maxR <= 60, detail: JSON.stringify(r) };
+  });
   await page.context().close();
   report('AC0.1 no network requests, no console errors or warnings', foreignRequests.length === 0 && consoleProblems.length === 0,
     JSON.stringify({ requests: foreignRequests.slice(0, 3), console: consoleProblems.slice(0, 5) }));

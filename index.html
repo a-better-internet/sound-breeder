@@ -118,8 +118,12 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 .drawer-head{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
 .drawer-body{overflow:auto;padding:8px 16px 16px}
 .drawer canvas{width:100%;height:48px;background:var(--raised);border-radius:6px}
-.gmod{margin-top:12px}
-.gmod h3{font-size:12px;color:var(--accent-h);margin:0 0 4px;letter-spacing:.6px}
+.gmod{margin-top:8px;border-top:1px solid var(--border);padding-top:4px}
+.gmod summary{font-size:12px;color:var(--accent-h);margin:0 0 4px;letter-spacing:.6px;cursor:pointer;padding:4px 0;font-weight:600}
+.gmod summary .off{color:var(--muted);font-weight:400;border:1px solid var(--border);border-radius:6px;padding:0 6px;margin-left:8px;font-size:11px}
+.grow select + output{visibility:hidden}
+.grow select{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:6px;font:inherit;padding:2px 4px}
+.b-prev{color:var(--muted);font-size:11px;border:1px solid var(--border);border-radius:6px;padding:0 4px}
 .grow{display:grid;grid-template-columns:96px 1fr 84px;gap:8px;align-items:center;font-size:12px}
 .grow label{font-family:var(--mono);color:var(--muted)}
 .grow output{font-family:var(--mono);text-align:right}
@@ -187,7 +191,7 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
         <button id="bWav" class="btn small" title="Download the focused tile as WAV">Export WAV</button>
         <button id="bFavZip" class="btn small" title="Download all favourites as a ZIP of WAVs">Favourites ZIP</button>
       </div>
-      <input id="codeIn" class="codebox" type="text" placeholder="Paste a SB1- code" aria-label="Paste genome code" spellcheck="false">
+      <input id="codeIn" class="codebox" type="text" placeholder="Paste an SB2- or SB1- code" aria-label="Paste genome code" spellcheck="false">
       <div class="btnrow"><button id="bLoadCode" class="btn small">Load code</button></div>
       <div id="codeErr" class="err" role="alert"></div>
       <div class="btnrow">
@@ -255,32 +259,48 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 <script>
 'use strict';
 /* =====================================================================
-   1. CONSTANTS AND GENE TABLE  (SPEC D4, D5, D7)
+   1. CONSTANTS AND GENE TABLE  (SPEC D4, D5, D7; SB2: A-D1, A-D9, A-D10)
    ===================================================================== */
 const SR = 48000;              // render rate; playback buffers are created at this rate (D1)
-const MAX_LEN = 144000;        // 3.0 s ceiling
+const MAX_LEN = 384000;        // 8 s buffer ceiling (A-D7); each genome has its own ceiling, gl.maxLen
 const MIN_LEN = 14400;         // 0.3 s floor after trimming
-const NG = 43;                 // gene count
+const NG = 100;                // SB2 gene count (A-D1)
+const NG1 = 43;                // SB1 gene count; genes 0-42 are SB1's, unchanged
 const CTRL = 16;               // control-rate block (samples)
 const TARGET_LUFS = -18;       // short-term K-weighted loudness target (D9)
 const CEIL = 0.891;            // -1 dBFS limiter ceiling
 const FM_RATIOS = [0.25,0.5,1,1.5,2,2.5,3,3.5,4,5,6,7,1.414,2.76,3.14,4.83];
+const MAXLEN_S = [1, 1.5, 2, 3, 4, 5, 6, 8];
+const PREVIEW_SEC = 3;
+const REF_LEN = 144000;         // a reference keeps its first 3 s (D29)         // hover audition of long sounds (A-D16)
 // Median pairwise feature distance of 200 random "Anything" sounds (testseed 1); measured, see SPEC decision log.
 const FEATURE_MEDIAN = 1.66;
 const TILE_MIN_DIST = 0.08 * FEATURE_MEDIAN;
 const BAN_RADIUS = 0.30 * FEATURE_MEDIAN;
-const SLOT_TRIES = 8, IMMIGRANT_TRIES = 4, BREED_BUDGET = 45;
+const SLOT_TRIES = 8, IMMIGRANT_TRIES = 4, BREED_BUDGET = 60;
+const P_OFF = 0.65;            // chance that a random genome leaves each optional module off (A-D8)
+const DEAD = 0.0625;           // dead zone of the `pz` curve: below it a module is bypassed
 
 function G(id, mod, curve, a, b, unit, labels) { return { id, mod, curve, a, b, unit, labels }; }
 const LFO_TARGETS = ['pitch', 'cutoff', 'amp', 'FM'];
 const LFO_SHAPES = ['sine', 'tri', 'square', 'S&H'];
+const MX_SRC = ['LFO1', 'LFO2', 'amp env', 'filter env', 'mod env', 'smooth rnd', 'chaos', 'event ramp'];
+const MX_DST = ['pitch', 'o2 interval', 'FM index', 'wave', 'noise level', 'F1 cutoff', 'F1 reso', 'F2 cutoff',
+  'vowel', 'drive', 'ring freq', 'shift', 'crush rate', 'comb freq', 'delay time', 'amp'];
+const MODAL_SETS = ['harmonic', 'stiff string', 'free bar', 'plate', 'bell', 'glass', 'membrane', 'odd (tube)'];
 const lfoGenes = (n, M) => [
   G(`l${n}.rate`, M, 'exp', 0.1, 40, 'Hz'),
   G(`l${n}.depth`, M, 'pow2', 0, 1, ''),
   G(`l${n}.target`, M, 'disc', 4, 0, '', LFO_TARGETS),
   G(`l${n}.shape`, M, 'disc', 4, 0, '', LFO_SHAPES),
 ];
+const mxGenes = n => [
+  G(`mx${n}.src`, `MX${n}`, 'disc', 8, 0, '', MX_SRC),
+  G(`mx${n}.dst`, `MX${n}`, 'disc', 16, 0, '', MX_DST),
+  G(`mx${n}.amt`, `MX${n}`, 'bip', 1, 0, ''),
+];
 const GENES = [
+  // --- SB1 genes 0-42: never reorder or reinterpret (A-D6 future rule) ---
   G('o1.wave', 'OSC1', 'lin', 0, 3, 'wave'),
   G('o1.pitch', 'OSC1', 'exp', 30, 4000, 'Hz'),
   G('o1.fmRatio', 'OSC1', 'disc', 16, 0, '×', FM_RATIOS),
@@ -318,11 +338,58 @@ const GENES = [
   G('dl.mix', 'SPACE', 'pow2', 0, 0.7, ''),
   ...lfoGenes(1, 'LFO1'),
   ...lfoGenes(2, 'LFO2'),
+  // --- SB2 genes 43-99 (A-D1) ---
+  G('gl.maxLen', 'GLOBAL', 'disc', 8, 0, '', MAXLEN_S.map(s => s + ' s')),
+  G('ns.type', 'NOISE', 'disc', 4, 0, '', ['white', 'pink', 'crackle', 'dust']),
+  G('ex.type', 'EXCITER', 'disc', 4, 0, '', ['impulse', 'mallet', 'noise burst', 'voice']),
+  G('ex.length', 'EXCITER', 'exp', 0.0002, 0.06, 's'),
+  G('ex.tone', 'EXCITER', 'exp', 300, 18000, 'Hz'),
+  G('md.level', 'MODAL', 'pz', 0, 1, ''),
+  G('md.pitch', 'MODAL', 'exp', 30, 4000, 'Hz'),
+  G('md.set', 'MODAL', 'disc', 8, 0, '', MODAL_SETS),
+  G('md.stretch', 'MODAL', 'bip', 0.3, 0, ''),
+  G('md.decay', 'MODAL', 'exp', 0.02, 8, 's'),
+  G('md.damp', 'MODAL', 'lin', 0, 1, ''),
+  G('md.tilt', 'MODAL', 'lin', -12, 6, 'dB/oct'),
+  G('ks.level', 'STRING', 'pz', 0, 1, ''),
+  G('ks.pitch', 'STRING', 'exp', 30, 2000, 'Hz'),
+  G('ks.decay', 'STRING', 'exp', 0.05, 10, 's'),
+  G('ks.damp', 'STRING', 'exp', 500, 18000, 'Hz'),
+  G('ks.pos', 'STRING', 'lin', 0.02, 0.5, ''),
+  G('ks.stiff', 'STRING', 'pow2', 0, 1, ''),
+  G('rp.count', 'REPEAT', 'disc', 16, 0, '×', Array.from({ length: 16 }, (_, i) => i + 1)),
+  G('rp.interval', 'REPEAT', 'exp', 0.015, 1, 's'),
+  G('rp.accel', 'REPEAT', 'bip', 1, 0, ''),
+  G('rp.jitter', 'REPEAT', 'pow2', 0, 0.5, ''),
+  G('rp.decay', 'REPEAT', 'lin', 0.2, 1, ''),
+  G('rp.pitch', 'REPEAT', 'bip', 12, 0, 'st'),
+  G('f2.type', 'FILTER2', 'disc', 4, 0, '', ['LP', 'BP', 'HP', 'notch']),
+  G('f2.cutoff', 'FILTER2', 'exp', 40, 18000, 'Hz'),
+  G('f2.reso', 'FILTER2', 'exp', 0.5, 18, 'Q'),
+  G('f2.mix', 'FILTER2', 'pz', 0, 1, ''),
+  G('fo.vowel', 'FORMANT', 'lin', 0, 4, 'vowel'),
+  G('fo.size', 'FORMANT', 'exp', 0.6, 1.6, '×'),
+  G('fo.mix', 'FORMANT', 'pz', 0, 1, ''),
+  G('rm.freq', 'COLOUR', 'exp', 1, 5000, 'Hz'),
+  G('rm.mix', 'COLOUR', 'pz', 0, 1, ''),
+  G('fs.shift', 'COLOUR', 'bip', 2000, 0, 'Hz'),
+  G('fs.mix', 'COLOUR', 'pz', 0, 1, ''),
+  G('bc.rate', 'COLOUR', 'exp', 300, 48000, 'Hz'),
+  G('bc.bits', 'COLOUR', 'lin', 1, 16, 'bits'),
+  G('bc.mix', 'COLOUR', 'pz', 0, 1, ''),
+  G('rv.decay', 'REVERB', 'exp', 0.2, 10, 's'),
+  G('rv.damp', 'REVERB', 'exp', 1000, 18000, 'Hz'),
+  G('rv.mix', 'REVERB', 'pz', 0, 0.6, ''),
+  G('me.attack', 'MODSRC', 'exp', 0.001, 2, 's'),
+  G('me.decay', 'MODSRC', 'exp', 0.01, 4, 's'),
+  G('sr.rate', 'MODSRC', 'exp', 0.1, 50, 'Hz'),
+  G('ch.rate', 'MODSRC', 'exp', 1, 300, 'Hz'),
+  ...mxGenes(1), ...mxGenes(2), ...mxGenes(3), ...mxGenes(4),
 ];
 const GI = Object.fromEntries(GENES.map((g, i) => [g.id, i]));
 const IS_DISC = GENES.map(g => g.curve === 'disc');
 
-/** Map a normalised gene value g in [0,1] through its curve (D4). Disc genes return the bin index. */
+/** Map a normalised gene value g in [0,1] through its curve (D4, A-D1). Disc genes return the bin index. */
 function mapGene(i, g) {
   const c = GENES[i];
   switch (c.curve) {
@@ -331,44 +398,101 @@ function mapGene(i, g) {
     case 'pow2': return c.b * g * g;
     case 'bip': { const x = 2 * g - 1; return c.a * x * x * x; }
     case 'disc': return Math.min(c.a - 1, Math.floor(g * c.a));
+    case 'pz': { if (g < DEAD) return 0; const u = (g - DEAD) / (1 - DEAD); return c.b * u * u; }
   }
 }
+const VOWELS = ['a', 'e', 'i', 'o', 'u'];
 function fmtGene(i, g) {
   const c = GENES[i], v = mapGene(i, g);
   if (c.curve === 'disc') return c.labels ? String(c.labels[v]) : String(v);
+  if (c.curve === 'pz' && v === 0) return 'off';
+  if (c.id.endsWith('.amt') && c.id.startsWith('mx') && Math.abs(2 * g - 1) < 1 / 64) return 'off';
   if (c.unit === 'wave') return ['sine', 'tri', 'saw', 'square'][Math.min(3, Math.round(v))] + ' ' + v.toFixed(2);
+  if (c.unit === 'vowel') return VOWELS[Math.min(4, Math.round(v))] + ' ' + v.toFixed(2);
   if (c.unit === 's') return v < 1 ? (v * 1000).toFixed(v < 0.01 ? 1 : 0) + ' ms' : v.toFixed(2) + ' s';
-  if (c.unit === 'Hz') return v >= 1000 ? (v / 1000).toFixed(2) + ' kHz' : v.toFixed(v < 10 ? 2 : 0) + ' Hz';
+  if (c.unit === 'Hz') return Math.abs(v) >= 1000 ? (v / 1000).toFixed(2) + ' kHz' : v.toFixed(Math.abs(v) < 10 ? 2 : 0) + ' Hz';
   return v.toFixed(Math.abs(v) < 10 ? 2 : 1) + (c.unit && c.unit !== 'idx' ? ' ' + c.unit : '');
 }
 
-const MODULES = ['OSC1', 'OSC2', 'NOISE', 'FILTER', 'AMP', 'PENV', 'DRIVE', 'SPACE', 'LFO1', 'LFO2'];
+// Crossover modules (A-D9): a module's genes travel together in Module mode.
+const MODULES = ['OSC1', 'OSC2', 'NOISE', 'FILTER', 'AMP', 'PENV', 'DRIVE', 'SPACE', 'LFO1', 'LFO2',
+  'GLOBAL', 'EXCITER', 'MODAL', 'STRING', 'REPEAT', 'FILTER2', 'FORMANT', 'COLOUR', 'REVERB', 'MODSRC', 'MX1', 'MX2', 'MX3', 'MX4'];
 const MODULE_GENES = MODULES.map(m => GENES.map((g, i) => g.mod === m ? i : -1).filter(i => i >= 0));
-// Lock groups are what people think in, so they differ slightly from crossover modules (D5).
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+// Lock groups are what people think in, so they differ slightly from crossover modules (D5, A-D9).
 const LOCK_GROUPS = [
   { id: 'PITCH', label: 'Pitch', genes: [1, 6] },
   { id: 'OSC1', label: 'Osc 1 timbre', genes: [0, 2, 3, 4] },
   { id: 'OSC2', label: 'Osc 2 timbre', genes: [5, 7, 8, 9] },
-  { id: 'NOISE', label: 'Noise', genes: [10, 11, 12] },
+  { id: 'NOISE', label: 'Noise', genes: [10, 11, 12, 44] },
   { id: 'FILTER', label: 'Filter', genes: [13, 14, 15, 16, 17] },
   { id: 'ATTACK', label: 'Attack', genes: [18] },
-  { id: 'ENVELOPE', label: 'Envelope', genes: [19, 20, 21, 22] },
+  { id: 'ENVELOPE', label: 'Envelope', genes: [19, 20, 21, 22, 43] },
   { id: 'PENV', label: 'Pitch env', genes: [23, 24, 25] },
   { id: 'DRIVE', label: 'Drive', genes: [26, 27, 28] },
-  { id: 'SPACE', label: 'Space', genes: [29, 30, 31, 32, 33, 34] },
-  { id: 'MOVEMENT', label: 'Movement', genes: [35, 36, 37, 38, 39, 40, 41, 42] },
+  { id: 'SPACE', label: 'Space', genes: [...range(29, 34), 81, 82, 83] },
+  { id: 'MOVEMENT', label: 'Movement', genes: [...range(35, 42), ...range(84, 99)] },
+  { id: 'BODY', label: 'Body', genes: range(45, 60) },
+  { id: 'REPEAT', label: 'Repeat', genes: range(61, 66) },
+  { id: 'FILTER2', label: 'Filter 2', genes: range(67, 73) },
+  { id: 'COLOUR', label: 'Colour', genes: range(74, 80) },
 ];
 
-// Categories restrict normalised gene values only, so codes stay category-independent (D7).
+// Optional modules (A-D6): only those switched on are written into an SB2 code; the rest decode to SB1_FILL.
+const OPT_MODULES = [
+  { id: 'EXCITER', genes: [45, 46, 47] }, { id: 'MODAL', genes: range(48, 54) }, { id: 'STRING', genes: range(55, 60) },
+  { id: 'REPEAT', genes: range(61, 66) }, { id: 'FILTER2', genes: range(67, 70) }, { id: 'FORMANT', genes: range(71, 73) },
+  { id: 'RING', genes: [74, 75] }, { id: 'SHIFT', genes: [76, 77] }, { id: 'CRUSH', genes: range(78, 80) },
+  { id: 'REVERB', genes: range(81, 83) }, { id: 'MODSRC', genes: range(84, 87) },
+  { id: 'MX1', genes: range(88, 90) }, { id: 'MX2', genes: range(91, 93) }, { id: 'MX3', genes: range(94, 96) }, { id: 'MX4', genes: range(97, 99) },
+];
+const OPT_BIT = Object.fromEntries(OPT_MODULES.map((m, i) => [m.id, 1 << i]));
+// Enablers switch a module on; their "off" value is what the SB1 mapping writes (A-D1, A-D8).
+const EN_KIND = new Array(NG).fill(null);
+for (const id of ['md.level', 'ks.level', 'f2.mix', 'fo.mix', 'rm.mix', 'fs.mix', 'bc.mix', 'rv.mix']) EN_KIND[GI[id]] = 'pz';
+EN_KIND[GI['rp.count']] = 'count';
+for (const n of [1, 2, 3, 4]) EN_KIND[GI[`mx${n}.amt`]] = 'amt';
+const MX_DEAD = 1 / 64;
+function isOffG(i, g) { return EN_KIND[i] === 'amt' ? Math.abs(2 * g - 1) < MX_DEAD : g < DEAD; }
+function offG(i) { return EN_KIND[i] === 'amt' ? 0.5 : 0; }
+/** SB1 → SB2 fill (A-D5): every SB2 gene's "off" value; `·` genes (silent while their module is off) are 0.5. */
+const SB1_FILL = (() => {
+  const f = new Uint16Array(NG);
+  for (let i = NG1; i < NG; i++) f[i] = 32768;
+  f[GI['gl.maxLen']] = Math.round((3 + 0.5) / 8 * 65535); // bin 3 = 3 s, SB1's ceiling
+  f[GI['ns.type']] = 0;
+  for (let i = NG1; i < NG; i++) if (EN_KIND[i]) f[i] = EN_KIND[i] === 'amt' ? 32768 : 0;
+  return f;
+})();
+
+// Categories restrict normalised gene values only, so codes stay category-independent (D7, A-D10).
 const BASELINE = { 'fl.reso': [0, 0.85], 'cb.feedback': [0.1, 0.9], 'dl.feedback': [0, 0.8], 'dr.drive': [0, 0.6],
-  'o1.pitch': [0, 0.8], 'o1.fmDepth': [0, 0.7], 'o2.fmDepth': [0, 0.7] };
+  'o1.pitch': [0, 0.8], 'o1.fmDepth': [0, 0.7], 'o2.fmDepth': [0, 0.7],
+  'gl.maxLen': [0, 0.49], 'md.decay': [0, 0.85], 'ks.decay': [0, 0.85], 'rv.decay': [0, 0.8], 'bc.bits': [0.2, 1] };
+// `poff` replaces P_OFF for one enabler; an enabler whose range excludes its off value is always on.
 const CATEGORY_DEFS = {
-  impacts: { label: 'Impacts', r: { 'am.attack': [0, 0.2], 'am.hold': [0, 0.45], 'am.sustain': [0, 0.2], 'am.decay': [0.25, 0.8], 'am.release': [0.3, 0.8], 'ns.level': [0.3, 1], 'ns.decay': [0.1, 0.6], 'o1.pitch': [0.05, 0.55], 'pe.amount': [0.15, 0.5], 'pe.time': [0.1, 0.5], 'l1.depth': [0, 0.3], 'l2.depth': [0, 0.3] } },
-  drones: { label: 'Drones', r: { 'am.attack': [0.6, 1], 'am.hold': [0.85, 1], 'am.sustain': [0.6, 1], 'am.release': [0.6, 1], 'o1.pitch': [0.05, 0.5], 'ns.level': [0, 0.4], 'pe.amount': [0.45, 0.55], 'l1.rate': [0, 0.55] } },
-  ui: { label: 'UI blips', r: { 'am.attack': [0, 0.3], 'am.hold': [0.1, 0.4], 'am.decay': [0.1, 0.55], 'am.sustain': [0, 0.3], 'am.release': [0.15, 0.45], 'o1.pitch': [0.5, 0.9], 'ns.level': [0, 0.25], 'o1.fmDepth': [0, 0.5], 'o2.fmDepth': [0, 0.5], 'dr.drive': [0, 0.3], 'cb.mix': [0, 0.3], 'dl.mix': [0, 0.3], 'dl.feedback': [0, 0.4], 'pe.amount': [0.3, 0.7], 'fl.cutoff': [0.45, 1] } },
-  whooshes: { label: 'Whooshes', r: { 'ns.level': [0.6, 1], 'o1.level': [0, 0.4], 'o2.level': [0, 0.4], 'am.attack': [0.55, 0.9], 'am.hold': [0.4, 0.8], 'am.release': [0.5, 0.85], 'ns.decay': [0.7, 1], 'fl.type': [0, 0.66], 'fl.reso': [0.3, 0.8], 'l1.target': [0.25, 0.49], 'l1.rate': [0.1, 0.45], 'l1.depth': [0.5, 1] } },
-  alarms: { label: 'Alarms', r: { 'o1.pitch': [0.55, 0.85], 'o1.wave': [0.3, 1], 'am.attack': [0, 0.3], 'am.hold': [0.8, 1], 'am.sustain': [0.7, 1], 'ns.level': [0, 0.15], 'l1.target': [0, 0.24], 'l1.shape': [0, 0.74], 'l1.rate': [0.4, 0.78], 'l1.depth': [0.5, 1] } },
-  creatures: { label: 'Creatures', r: { 'o1.pitch': [0.15, 0.6], 'fl.type': [0.34, 0.66], 'fl.reso': [0.5, 0.85], 'o1.fmDepth': [0.2, 0.7], 'l2.shape': [0.75, 1], 'l2.target': [0, 0.49], 'l2.rate': [0.45, 0.8], 'l2.depth': [0.3, 0.8], 'dr.mix': [0.2, 0.8], 'am.attack': [0.2, 0.6], 'am.hold': [0.3, 0.75] } },
+  impacts: { label: 'Impacts', r: { 'am.attack': [0, 0.2], 'am.hold': [0, 0.45], 'am.sustain': [0, 0.2], 'am.decay': [0.25, 0.8], 'am.release': [0.3, 0.8], 'ns.level': [0.3, 1], 'ns.decay': [0.1, 0.6], 'o1.pitch': [0.05, 0.55], 'pe.amount': [0.15, 0.5], 'pe.time': [0.1, 0.5], 'l1.depth': [0, 0.3], 'l2.depth': [0, 0.3],
+    'rp.count': [0, 0.18], 'rv.mix': [0, 0.5] }, poff: { 'md.level': 0.4, 'ks.level': 0.4 } },
+  drones: { label: 'Drones', r: { 'am.attack': [0.6, 1], 'am.hold': [0.85, 1], 'am.sustain': [0.6, 1], 'am.release': [0.6, 1], 'o1.pitch': [0.05, 0.5], 'ns.level': [0, 0.4], 'pe.amount': [0.45, 0.55], 'l1.rate': [0, 0.55],
+    'gl.maxLen': [0.5, 1], 'rp.count': [0, 0], 'md.decay': [0.6, 1], 'sr.rate': [0, 0.5] }, poff: { 'rv.mix': 0.3, 'f2.mix': 0.3 } },
+  ui: { label: 'UI blips', r: { 'am.attack': [0, 0.3], 'am.hold': [0.1, 0.4], 'am.decay': [0.1, 0.55], 'am.sustain': [0, 0.3], 'am.release': [0.15, 0.45], 'o1.pitch': [0.5, 0.9], 'ns.level': [0, 0.25], 'o1.fmDepth': [0, 0.5], 'o2.fmDepth': [0, 0.5], 'dr.drive': [0, 0.3], 'cb.mix': [0, 0.3], 'dl.mix': [0, 0.3], 'dl.feedback': [0, 0.4], 'pe.amount': [0.3, 0.7], 'fl.cutoff': [0.45, 1],
+    'gl.maxLen': [0, 0.25], 'rp.count': [0, 0.31], 'rv.mix': [0, 0.3], 'md.decay': [0, 0.5] } },
+  whooshes: { label: 'Whooshes', r: { 'ns.level': [0.6, 1], 'o1.level': [0, 0.4], 'o2.level': [0, 0.4], 'am.attack': [0.55, 0.9], 'am.hold': [0.4, 0.8], 'am.release': [0.5, 0.85], 'ns.decay': [0.7, 1], 'fl.type': [0, 0.66], 'fl.reso': [0.3, 0.8], 'l1.target': [0.25, 0.49], 'l1.rate': [0.1, 0.45], 'l1.depth': [0.5, 1],
+    'gl.maxLen': [0.25, 0.49], 'rp.count': [0, 0], 'f2.mix': [0.3, 1] }, poff: { 'fo.mix': 0.5, 'fs.mix': 0.5 } },
+  alarms: { label: 'Alarms', r: { 'o1.pitch': [0.55, 0.85], 'o1.wave': [0.3, 1], 'am.attack': [0, 0.3], 'am.hold': [0.8, 1], 'am.sustain': [0.7, 1], 'ns.level': [0, 0.15], 'l1.target': [0, 0.24], 'l1.shape': [0, 0.74], 'l1.rate': [0.4, 0.78], 'l1.depth': [0.5, 1],
+    'gl.maxLen': [0.25, 0.49], 'rp.count': [0, 0.5] }, poff: { 'rm.mix': 0.5 } },
+  creatures: { label: 'Creatures', r: { 'o1.pitch': [0.15, 0.6], 'fl.type': [0.34, 0.66], 'fl.reso': [0.5, 0.85], 'o1.fmDepth': [0.2, 0.7], 'l2.shape': [0.75, 1], 'l2.target': [0, 0.49], 'l2.rate': [0.45, 0.8], 'l2.depth': [0.3, 0.8], 'dr.mix': [0.2, 0.8], 'am.attack': [0.2, 0.6], 'am.hold': [0.3, 0.75],
+    'fo.mix': [0.3, 1], 'mx1.src': [0.625, 0.874], 'ch.rate': [0, 0.7] }, poff: { 'mx1.amt': 0 } },
+  bells: { label: 'Bells & metal', r: { 'md.level': [0.5, 1], 'md.set': [0.25, 0.74], 'ex.type': [0, 0.49], 'md.decay': [0.4, 0.95], 'o1.level': [0, 0.3], 'o2.level': [0, 0.3], 'ns.level': [0, 0.2], 'gl.maxLen': [0.37, 0.87],
+    'pe.amount': [0.4, 0.6], 'am.sustain': [0, 0.3] } },
+  plucks: { label: 'Plucks & strings', r: { 'ks.level': [0.5, 1], 'ex.type': [0, 0.74], 'ks.decay': [0.3, 0.85], 'o1.level': [0, 0.3], 'o2.level': [0, 0.3], 'gl.maxLen': [0.25, 0.49],
+    'am.sustain': [0, 0.3], 'am.hold': [0, 0.5] } },
+  drums: { label: 'Drums & hats', r: { 'ns.level': [0.3, 1], 'am.attack': [0, 0.15], 'am.hold': [0, 0.35], 'gl.maxLen': [0, 0.37], 'o1.pitch': [0, 0.45], 'pe.amount': [0.5, 0.85], 'rp.count': [0, 0.12],
+    'am.sustain': [0, 0.2], 'am.decay': [0.1, 0.65], 'am.release': [0.1, 0.6], 'ns.decay': [0.05, 0.6] }, poff: { 'md.level': 0.5 }, relaxed: true },
+  glitch: { label: 'Glitch', r: { 'bc.mix': [0.3, 1], 'rp.count': [0.3, 1], 'mx1.src': [0.625, 1], 'mx2.src': [0.625, 1], 'gl.maxLen': [0, 0.49] },
+    poff: { 'mx1.amt': 0, 'mx2.amt': 0, 'rm.mix': 0.4, 'fs.mix': 0.4 }, relaxed: true },
+  textures: { label: 'Textures', r: { 'ns.type': [0.5, 1], 'ns.level': [0.4, 1], 'gl.maxLen': [0.5, 1], 'rv.mix': [0.3, 1], 'am.attack': [0.3, 1], 'mx1.src': [0.625, 0.749],
+    'am.hold': [0.6, 1], 'am.sustain': [0.5, 1], 'ns.decay': [0.7, 1] }, poff: { 'mx1.amt': 0 } },
   anything: { label: 'Anything', r: {} },
 };
 const CAT_RANGES = {};
@@ -380,6 +504,8 @@ for (const [k, def] of Object.entries(CATEGORY_DEFS)) {
   }
   CAT_RANGES[k] = r;
 }
+/** Hi-hats and metallic ticks are allowed only in these categories (A-D7, QA3). */
+const isRelaxedCat = cat => !!(CATEGORY_DEFS[cat] && CATEGORY_DEFS[cat].relaxed);
 
 /* =====================================================================
    2. SEEDED RNG  (D2, D14)
@@ -400,53 +526,109 @@ function gauss(rng) {
 }
 
 /* =====================================================================
-   3. GENOME CODEC  (D3, D8)
-   Payload: [43] · 43×uint16 BE · seed uint32 BE · Fletcher-16 = 93 bytes
+   3. GENOME CODEC  (D3, D8; SB2: A-D5, A-D6)
+   SB1: [43] · 43×uint16 BE · seed uint32 BE · Fletcher-16 = 93 bytes
+   SB2: [100] · module mask uint16 BE · genes 0-44 · genes of masked modules · seed · Fletcher-16
    ===================================================================== */
-const CODE_PREFIX = 'SB1-';
+const CODE_PREFIX = 'SB2-';
 function quant(g) { return Math.max(0, Math.min(65535, Math.round(g * 65535))); }
 function fletcher16(bytes, n) {
   let s1 = 0, s2 = 0;
   for (let i = 0; i < n; i++) { s1 = (s1 + bytes[i]) % 255; s2 = (s2 + s1) % 255; }
   return (s2 << 8) | s1;
 }
-function encode(q, seed) {
-  const b = new Uint8Array(93);
-  b[0] = NG;
-  for (let i = 0; i < NG; i++) { b[1 + 2 * i] = q[i] >> 8; b[2 + 2 * i] = q[i] & 255; }
-  const s = seed >>> 0;
-  b[87] = s >>> 24; b[88] = (s >>> 16) & 255; b[89] = (s >>> 8) & 255; b[90] = s & 255;
-  const f = fletcher16(b, 91); b[91] = f >> 8; b[92] = f & 255;
-  let bin = ''; for (let i = 0; i < b.length; i++) bin += String.fromCharCode(b[i]);
-  return CODE_PREFIX + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const ALWAYS_N = 45; // genes 0-44 are always written
+/** Which optional modules are switched on (bit per OPT_MODULES entry). */
+function activeMask(q) {
+  let m = 0;
+  const on = id => !isOffG(GI[id], q[GI[id]] / 65535);
+  if (on('md.level')) m |= OPT_BIT.MODAL;
+  if (on('ks.level')) m |= OPT_BIT.STRING;
+  if (m) m |= OPT_BIT.EXCITER;
+  if (on('rp.count')) m |= OPT_BIT.REPEAT;
+  if (on('f2.mix')) m |= OPT_BIT.FILTER2;
+  if (on('fo.mix')) m |= OPT_BIT.FORMANT;
+  if (on('rm.mix')) m |= OPT_BIT.RING;
+  if (on('fs.mix')) m |= OPT_BIT.SHIFT;
+  if (on('bc.mix')) m |= OPT_BIT.CRUSH;
+  if (on('rv.mix')) m |= OPT_BIT.REVERB;
+  for (let n = 0; n < 4; n++) {
+    if (!on(`mx${n + 1}.amt`)) continue;
+    m |= OPT_BIT['MX' + (n + 1)];
+    const src = mapGene(GI[`mx${n + 1}.src`], q[GI[`mx${n + 1}.src`]] / 65535);
+    if (src >= 4 && src <= 6) m |= OPT_BIT.MODSRC; // mod env, smooth random, chaos
+  }
+  return m;
+}
+/** Canonical form (A-D6): genes of switched-off modules are reset to their fill values; the sound is unchanged. */
+function canonical(q) {
+  const c = q.length < NG ? padGenes(q) : Uint16Array.from(q);
+  const m = activeMask(c);
+  OPT_MODULES.forEach((mod, b) => { if (!(m & (1 << b))) for (const i of mod.genes) c[i] = SB1_FILL[i]; });
+  return c;
+}
+function padGenes(q) { const c = Uint16Array.from(SB1_FILL); c.set(q.subarray ? q.subarray(0, Math.min(q.length, NG)) : q.slice(0, NG)); return c; }
+const b64url = b => { let bin = ''; for (let i = 0; i < b.length; i++) bin += String.fromCharCode(b[i]); return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+function encode(q0, seed) {
+  const q = canonical(q0), m = activeMask(q);
+  const genes = range(0, ALWAYS_N - 1);
+  OPT_MODULES.forEach((mod, b) => { if (m & (1 << b)) genes.push(...mod.genes); });
+  const b = new Uint8Array(3 + 2 * genes.length + 6);
+  b[0] = NG; b[1] = m >> 8; b[2] = m & 255;
+  genes.forEach((gi, k) => { b[3 + 2 * k] = q[gi] >> 8; b[4 + 2 * k] = q[gi] & 255; });
+  const o = 3 + 2 * genes.length, s = seed >>> 0;
+  b[o] = s >>> 24; b[o + 1] = (s >>> 16) & 255; b[o + 2] = (s >>> 8) & 255; b[o + 3] = s & 255;
+  const f = fletcher16(b, o + 4); b[o + 4] = f >> 8; b[o + 5] = f & 255;
+  return CODE_PREFIX + b64url(b);
 }
 class CodeError extends Error {}
-function decode(code) {
-  const c = String(code || '').trim();
-  const m = /^SB(\d+)-/.exec(c);
-  if (!m) throw new CodeError('Not a Sound Breeder code');
-  if (m[1] !== '1') {
-    if (+m[1] > 1) throw new CodeError(`Made by a newer Sound Breeder (SB${m[1]})`);
-    throw new CodeError('Not a Sound Breeder code');
-  }
-  const body = c.slice(4);
+function codeBytes(body) {
   if (!/^[A-Za-z0-9_-]*$/.test(body)) throw new CodeError('Code is damaged or incomplete');
   let bin;
   try { bin = atob(body.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((body.length + 3) % 4)); }
   catch (e) { throw new CodeError('Code is damaged or incomplete'); }
-  if (bin.length !== 93) throw new CodeError('Code is damaged or incomplete (wrong length)');
-  const b = new Uint8Array(93); for (let i = 0; i < 93; i++) b[i] = bin.charCodeAt(i);
-  if (b[0] !== NG) throw new CodeError('Code is damaged or incomplete (gene count)');
+  const b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b;
+}
+function decode(code) {
+  const c = String(code || '').trim();
+  const m = /^SB(\d+)-/.exec(c);
+  if (!m) throw new CodeError('Not a Sound Breeder code');
+  const ver = +m[1];
+  if (ver > 2) throw new CodeError(`Made by a newer Sound Breeder (SB${m[1]})`);
+  if (ver < 1 || m[1] !== String(ver)) throw new CodeError('Not a Sound Breeder code');
+  const b = codeBytes(c.slice(m[0].length));
+  return ver === 1 ? decodeSB1(b) : decodeSB2(b);
+}
+function decodeSB1(b) {
+  if (b.length !== 93) throw new CodeError('Code is damaged or incomplete (wrong length)');
+  if (b[0] !== NG1) throw new CodeError('Code is damaged or incomplete (gene count)');
   if (fletcher16(b, 91) !== ((b[91] << 8) | b[92])) throw new CodeError('Code is damaged or incomplete');
-  const q = new Uint16Array(NG);
-  for (let i = 0; i < NG; i++) q[i] = (b[1 + 2 * i] << 8) | b[2 + 2 * i];
+  const q = Uint16Array.from(SB1_FILL);
+  for (let i = 0; i < NG1; i++) q[i] = (b[1 + 2 * i] << 8) | b[2 + 2 * i];
   const seed = ((b[87] << 24) | (b[88] << 16) | (b[89] << 8) | b[90]) >>> 0;
-  return { q, seed };
+  return { q, seed, ver: 1 };
+}
+function decodeSB2(b) {
+  if (b.length < 3 || b[0] !== NG) throw new CodeError('Code is damaged or incomplete (gene count)');
+  const m = (b[1] << 8) | b[2];
+  if (m >= 1 << OPT_MODULES.length) throw new CodeError('Code is damaged or incomplete (module mask)');
+  const genes = range(0, ALWAYS_N - 1);
+  OPT_MODULES.forEach((mod, k) => { if (m & (1 << k)) genes.push(...mod.genes); });
+  const o = 3 + 2 * genes.length;
+  if (b.length !== o + 6) throw new CodeError('Code is damaged or incomplete (wrong length)');
+  if (fletcher16(b, o + 4) !== ((b[o + 4] << 8) | b[o + 5])) throw new CodeError('Code is damaged or incomplete');
+  const q = Uint16Array.from(SB1_FILL);
+  genes.forEach((gi, k) => { q[gi] = (b[3 + 2 * k] << 8) | b[4 + 2 * k]; });
+  const seed = ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  return { q, seed, ver: 2 };
 }
 
 /* =====================================================================
-   4. SYNTH / RENDER  (D1, D2, D4)
+   4. SYNTH / RENDER  (D1, D2, D4; SB2: A-D2..A-D4)
    Deterministic: inputs are only the quantised genes and the seed.
+   The SB1 voice path keeps its exact float operations so SB1 codes stay bit-identical (A-D5);
+   every SB2 stage sits behind a branch that is skipped while its module is off.
    ===================================================================== */
 const SIN_N = 4096, SIN_T = new Float64Array(SIN_N + 1);
 for (let i = 0; i <= SIN_N; i++) SIN_T[i] = Math.sin(2 * Math.PI * i / SIN_N);
@@ -471,8 +653,39 @@ function oscVal(p, dt, b) {
 }
 function fold(d) { const t = 0.25 * d + 0.25; return 4 * Math.abs(t - Math.round(t)) - 1; }
 const LN1000 = 6.907755278982137, INV2PI = 1 / (2 * Math.PI);
+const lfoWave = (shape, p, sh) => shape === 0 ? sinT(p) : shape === 1 ? 4 * Math.abs(p - 0.5) - 1 : shape === 2 ? (p < 0.5 ? 1 : -1) : sh;
 
-/** Render a genome to raw mono samples. Returns { out, len, invalid }. */
+// Modal ratio sets (A-D1): 8 partials each, relative to md.pitch.
+const MODAL_RATIOS = [
+  [1, 2, 3, 4, 5, 6, 7, 8],
+  [1, 2, 3, 4, 5, 6, 7, 8].map(k => k * Math.sqrt(1 + 0.004 * k * k) / Math.sqrt(1.004)),
+  [1, 2.756, 5.404, 8.933, 13.344, 18.638, 24.81, 31.86],
+  [1, 2.04, 2.5, 3.6, 4.2, 5.1, 5.5, 6.2],
+  [0.5, 1, 1.2, 1.5, 2, 2.5, 2.67, 3.01],
+  [1, 2.32, 4.25, 6.63, 9.38, 12.6, 16.1, 20.1],
+  [1, 1.594, 2.136, 2.296, 2.653, 2.918, 3.156, 3.501],
+  [1, 3, 5, 7, 9, 11, 13, 15],
+];
+// Formant centre frequencies (Hz) for a e i o u, and relative band gains.
+const FORMANTS = [[730, 1090, 2440], [530, 1840, 2480], [270, 2290, 3010], [570, 840, 2410], [300, 870, 2240]];
+const FORMANT_GAIN = [1, 0.6, 0.35], FORMANT_Q = 8;
+// Polyphase IIR Hilbert pair (two chains of four 2nd-order allpasses; fixed coefficients) for the frequency shifter.
+const HIL_A = [0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737].map(a => a * a);
+const HIL_B = [0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278].map(a => a * a);
+// Reverb (A-D1): two input allpasses into an 8-line FDN with a Hadamard matrix and prime delays of 23-61 ms.
+const RV_AP = [Math.round(0.0048 * SR), Math.round(0.0071 * SR)], RV_APG = 0.6;
+const RV_D = [1109, 1291, 1453, 1621, 1789, 2017, 2423, 2927];
+const R_MAX = 1 - 6.91 / (SR * 8); // resonator pole-radius clamp from the longest T60 (A-D3)
+const TINY = 1e-20;                // recursive states below this are flushed to 0 (no denormals)
+
+/** First-order filter phase delays (samples) at angular frequency w, used to tune the string (A-D3). */
+function lpPhaseDelay(a, w) { const b = 1 - a; return Math.atan2(b * Math.sin(w), 1 - b * Math.cos(w)) / w; }
+function apPhaseDelay(c, w) {
+  const arg = Math.atan2(-Math.sin(w), c + Math.cos(w)) - Math.atan2(-c * Math.sin(w), 1 + c * Math.cos(w));
+  let d = -arg / w; while (d < 0) d += 2 * Math.PI / w; return d;
+}
+
+/** Render a genome to raw mono samples. Returns { out, len, invalid, maxN }. */
 function renderRaw(q, seed) {
   const v = new Float64Array(NG);
   for (let i = 0; i < NG; i++) v[i] = mapGene(i, q[i] / 65535);
@@ -488,28 +701,178 @@ function renderRaw(q, seed) {
   const dlT = P('dl.time'), dlFb = P('dl.feedback'), dlMix = P('dl.mix');
   const lfo = [1, 2].map(n => ({ rate: P(`l${n}.rate`), depth: P(`l${n}.depth`), target: P(`l${n}.target`), shape: P(`l${n}.shape`) }));
 
-  const out = new Float32Array(MAX_LEN);
+  // ---- SB2 parameters (A-D1) ----
+  const maxN = Math.round(MAXLEN_S[P('gl.maxLen')] * SR);
+  const nsType = P('ns.type');
+  const mdL = P('md.level'), ksL = P('ks.level'), rpN = P('rp.count') + 1;
+  const f2Mix = P('f2.mix'), foMix = P('fo.mix'), rmMix = P('rm.mix'), fsMix = P('fs.mix'), bcMix = P('bc.mix'), rvMix = P('rv.mix');
+  const mdOn = mdL > 0, ksOn = ksL > 0, exOn = mdOn || ksOn, rpOn = rpN > 1;
+  const f2On = f2Mix > 0, foOn = foMix > 0, rmOn = rmMix > 0, fsOn = fsMix > 0, bcOn = bcMix > 0, rvOn = rvMix > 0;
+  const mx = [];
+  for (let s = 1; s <= 4; s++) {
+    const gi = GI[`mx${s}.amt`];
+    if (isOffG(gi, q[gi] / 65535)) continue;
+    mx.push({ src: P(`mx${s}.src`), dst: P(`mx${s}.dst`), amt: P(`mx${s}.amt`) });
+  }
+  const mxOn = mx.length > 0;
+  // `sb2` marks any path SB1 never took; SB1 codes keep exactly SB1's loop and early stop.
+  const sb2 = exOn || rpOn || f2On || foOn || rmOn || fsOn || bcOn || rvOn || mxOn || nsType !== 0 || maxN !== 144000;
+
+  const out = new Float32Array(maxN);
   const rngN = mulberry32(seed ^ 0x9E3779B9), rngS = mulberry32(seed ^ 0x85EBCA6B), rngP = mulberry32((seed + 0x632BE5AB) >>> 0);
   let ph1 = rngP(), ph2 = rngP(), mph1 = rngP(), mph2 = rngP();
   const lph = [rngP(), rngP()], lsh = [rngS() * 2 - 1, rngS() * 2 - 1];
+  // new randomness uses new streams so SB1's three streams are untouched (A-D2)
+  const rngT = mulberry32(seed ^ 0x27D4EB2F), rngE = mulberry32(seed ^ 0x165667B1), rngM = mulberry32(seed ^ 0x1B873593), rngR = mulberry32(seed ^ 0xCC9E2D51);
 
   const decMul = Math.exp(-LN1000 / (dec * SR)), relMul = Math.exp(-LN1000 / (rel * SR));
   const nsMul = Math.exp(-LN1000 / (nsDec * SR)), peMul = Math.exp(-LN1000 / (peTime * SR)), feMul = Math.exp(-LN1000 / (fEnvDec * SR));
   const atkN = Math.max(1, Math.round(atk * SR)), gateN = atkN + Math.max(1, Math.round(hold * SR));
   const nsA = 1 - Math.exp(-2 * Math.PI * Math.min(nsTone, 0.45 * SR) / SR);
   const NYQ = 0.45 * SR;
-  const cb = new Float64Array(4096), cbD = SR / cbF, cbScale = 1 - 0.7 * Math.abs(cbFb);
-  const DLM = 32767, dl = new Float64Array(DLM + 1), dlD = Math.max(1, Math.round(dlT * SR));
+  const cb = new Float64Array(4096), cbScale = 1 - 0.7 * Math.abs(cbFb);
+  let cbD = SR / cbF;
+  const DLM = 32767, dl = new Float64Array(DLM + 1);
+  let dlD = Math.max(1, Math.round(dlT * SR));
   const dlA = 1 - Math.exp(-2 * Math.PI * 6000 / SR);
 
   let cbW = 0, dlW = 0, dlLp = 0, nsLp = 0, nsEnv = 1, peExp = 1, fEnv = 1;
   let ic1 = 0, ic2 = 0, a1 = 0, a2 = 0, a3 = 0, k = 1 / Q;
   let inc1 = 0, inc2 = 0, idx1 = 0, idx2 = 0, ampMod = 1;
   let amp = 0, dv = 1 - sus, relLevel = 0, released = false;
-  let peak = 0, winPeak = 0, len = MAX_LEN, invalid = false;
+  let peak = 0, winPeak = 0, len = maxN, invalid = false;
+  // variables the matrix may move; while it is off they hold SB1's constants
+  let w1c = w1, w2c = w2, preC = pre, nsLm = nsL;
 
-  for (let n = 0; n < MAX_LEN; n++) {
+  // ---- noise colours (A-D1 ns.type) ----
+  let pk0 = 0, pk1 = 0, pk2 = 0;
+  const noiseColour = () => {
+    if (nsType === 1) { const w = rngT() * 2 - 1; pk0 = 0.99765 * pk0 + w * 0.0990460; pk1 = 0.96300 * pk1 + w * 0.2965164; pk2 = 0.57000 * pk2 + w * 1.0526913; return (pk0 + pk1 + pk2 + w * 0.1848) * 0.25; }
+    const rate = nsType === 2 ? 40 : 800;
+    return rngT() < rate / SR ? (rngT() * 2 - 1) * (nsType === 2 ? 1 : 0.6) : 0;
+  };
+
+  // ---- repeater (A-D4): event start samples ----
+  const evT = [0];
+  if (rpOn) {
+    const ivl = P('rp.interval'), acc = P('rp.accel'), jit = P('rp.jitter');
+    let t = 0;
+    for (let e = 1; e < rpN; e++) {
+      t += Math.max(0.001, ivl * Math.pow(2, acc * (e - 1)) * (1 + jit * (rngR() * 2 - 1)));
+      const ns = Math.round(t * SR);
+      if (ns >= maxN) break;
+      evT.push(ns);
+    }
+  }
+  const rpDecay = P('rp.decay'), rpPitch = P('rp.pitch');
+  let evK = 0, evStart = 0, nextEv = 1, lev = 1, a0 = 0, rpSt = 0;
+
+  // ---- exciter (A-D1) ----
+  const exType = P('ex.type'), exLenN = Math.max(1, Math.round(P('ex.length') * SR));
+  const exA = 1 - Math.exp(-2 * Math.PI * Math.min(P('ex.tone'), NYQ) / SR);
+  let exLp = 0;
+  // ---- modal bank (A-D3): coupled-form resonators ----
+  const NM = 8, mRe = new Float64Array(NM), mIm = new Float64Array(NM), mR = new Float64Array(NM), mAmp = new Float64Array(NM);
+  const mPc = new Float64Array(NM), mPs = new Float64Array(NM), mIn = new Float64Array(NM), mRatio = new Float64Array(NM), mMute = new Uint8Array(NM);
+  const mdPitch = P('md.pitch');
+  if (mdOn) {
+    const set = MODAL_RATIOS[P('md.set')], str = P('md.stretch'), mdDec = P('md.decay'), damp = P('md.damp'), tilt = P('md.tilt');
+    let asum = 0;
+    for (let m = 0; m < NM; m++) {
+      const rt = Math.pow(set[m], 1 + str);
+      mRatio[m] = rt;
+      const t60 = mdDec * Math.pow(rt, -2 * damp);
+      mR[m] = TEST_FLAGS.runaway ? 1.01 : Math.min(R_MAX, Math.pow(10, -3 / (SR * t60))); // runaway only for A-AC6
+      mAmp[m] = Math.pow(10, tilt * Math.log2(rt) / 20);
+      asum += mAmp[m];
+      mIn[m] = exType === 3 ? 1 - mR[m] : 1;
+    }
+    for (let m = 0; m < NM; m++) mAmp[m] *= 2 / asum;
+  }
+  // ---- string (A-D3): Karplus-Strong, pitch fixed for the whole sound ----
+  const KSM = 2047, ksBuf = new Float64Array(KSM + 1), exHist = new Float64Array(KSM + 1);
+  let ksD = 2, ksG = 0, ksA = 1, ksC = 0, ksPosN = 1, ksLp = 0, apX = 0, apY = 0, ksW = 0, ksIn = 1;
+  if (ksOn) {
+    const f0 = P('ks.pitch'), Pp = SR / f0, w0 = 2 * Math.PI * f0 / SR;
+    ksA = 1 - Math.exp(-2 * Math.PI * Math.min(P('ks.damp'), NYQ) / SR);
+    ksC = -0.8 * P('ks.stiff');
+    ksD = Math.max(2, Pp - lpPhaseDelay(ksA, w0) - apPhaseDelay(ksC, w0));
+    ksG = Math.min(R_MAX, Math.pow(10, -3 * Pp / (SR * P('ks.decay'))));
+    ksPosN = Math.max(1, Math.round(P('ks.pos') * Pp));
+    ksIn = exType === 3 ? 1 - ksG : 1;
+  }
+  // ---- second filter, formant, ring, shifter, crush (A-D2 step 3) ----
+  const f2Type = P('f2.type'), f2Fc = P('f2.cutoff'), f2Q = P('f2.reso');
+  let f2c1 = 0, f2c2 = 0, f2a1 = 0, f2a2 = 0, f2a3 = 0, f2k = 1 / f2Q;
+  const foVowel = P('fo.vowel'), foSize = P('fo.size'), foK = 1 / FORMANT_Q;
+  const foC1 = new Float64Array(3), foC2 = new Float64Array(3), foA1 = new Float64Array(3), foA2 = new Float64Array(3), foA3 = new Float64Array(3);
+  const rmF = P('rm.freq'), fsF = P('fs.shift'), bcRate = P('bc.rate'), bcStep = Math.pow(2, 1 - P('bc.bits'));
+  let rmPh = 0, fsPh = 0, bcAcc = 1, bcHold = 0, rmInc = rmF / SR, fsInc = fsF / SR, bcInc = bcRate / SR;
+  const hA = new Float64Array(16), hB = new Float64Array(16); // per section: x1, x2, y1, y2
+  let hDelay = 0;
+  // ---- reverb ----
+  const rvLines = rvOn ? new Float64Array(8 * 4096) : null, rvLp = new Float64Array(8), rvG = new Float64Array(8), rvS = new Float64Array(8);
+  const rvAp = rvOn ? [new Float64Array(512), new Float64Array(512)] : null;
+  let rvW = 0;
+  const rvA = 1 - Math.exp(-2 * Math.PI * Math.min(P('rv.damp'), NYQ) / SR);
+  if (rvOn) { const rt = P('rv.decay'); for (let i = 0; i < 8; i++) rvG[i] = Math.pow(10, -3 * RV_D[i] / (SR * rt)); }
+  // ---- mod sources (A-D1 MODSRC) ----
+  const meAtk = P('me.attack'), meDec = P('me.decay'), srRate = P('sr.rate'), chRate = P('ch.rate');
+  let srPh = 0, srA = rngM() * 2 - 1, srB = rngM() * 2 - 1, chPh = 0, chX = 0.1 + 0.8 * rngM(), chA = 2 * chX - 1, chB = chA;
+  const mods = new Float64Array(16), srcV = new Float64Array(8);
+  let mAmpF = 1;
+  const BIPOLAR_SRC = [true, true, false, false, false, true, true, false];
+  // SB2 tail tracking for the early stop (A-D2): energy still inside resonators, string, delay lines and reverb
+  let tailPk = 0;
+
+  const setSvf = (fc, kk, A, j) => { const g = Math.tan(Math.PI * fc / SR), x1 = 1 / (1 + g * (g + kk)); A[0][j] = x1; A[1][j] = g * x1; A[2][j] = g * g * x1; };
+  const foAs = [foA1, foA2, foA3];
+  const updateFormant = vw => {
+    const vv = Math.max(0, Math.min(4, vw)), i0 = Math.min(3, Math.floor(vv)), fr = vv - i0;
+    for (let j = 0; j < 3; j++) {
+      const f = Math.exp(Math.log(FORMANTS[i0][j]) * (1 - fr) + Math.log(FORMANTS[i0 + 1][j]) * fr) * foSize;
+      setSvf(Math.min(f, NYQ), foK, foAs, j);
+    }
+  };
+  if (foOn) updateFormant(foVowel);
+  const f2As = [[0], [0], [0]];
+  const updateF2 = fc => { setSvf(fc < 20 ? 20 : fc > NYQ ? NYQ : fc, f2k, f2As, 0); f2a1 = f2As[0][0]; f2a2 = f2As[1][0]; f2a3 = f2As[2][0]; };
+  if (f2On) updateF2(f2Fc);
+
+  for (let n = 0; n < maxN; n++) {
+    // ---- repeater: a new event restarts the envelopes and the exciter (A-D4) ----
+    if (rpOn && nextEv < evT.length && n === evT[nextEv]) {
+      evK = nextEv++; evStart = n; lev = Math.pow(rpDecay, evK); a0 = amp;
+      dv = 1 - sus; released = false; nsEnv = 1; peExp = 1; fEnv = 1; rpSt = rpPitch * evK;
+    }
     if ((n & (CTRL - 1)) === 0) {
+      if (mxOn) {
+        // matrix sources at the control rate; LFO values are read before SB1's loop advances the phases
+        srcV[0] = lfoWave(lfo[0].shape, lph[0], lsh[0]); srcV[1] = lfoWave(lfo[1].shape, lph[1], lsh[1]);
+        srcV[2] = amp; srcV[3] = fEnv;
+        const tl = (n - evStart) / SR;
+        srcV[4] = tl < meAtk ? tl / meAtk : Math.exp(-LN1000 * (tl - meAtk) / meDec);
+        srPh += srRate * CTRL / SR; if (srPh >= 1) { srPh -= Math.floor(srPh); srA = srB; srB = rngM() * 2 - 1; }
+        srcV[5] = srA + (srB - srA) * (0.5 - 0.5 * Math.cos(Math.PI * srPh));
+        chPh += chRate * CTRL / SR; while (chPh >= 1) { chPh -= 1; chA = chB; chX = 3.99 * chX * (1 - chX); chB = 2 * chX - 1; }
+        srcV[6] = chA + (chB - chA) * chPh;
+        srcV[7] = rpN > 1 ? evK / (rpN - 1) : 0;
+        mods.fill(0); mAmpF = 1;
+        for (const s of mx) {
+          const sv = srcV[s.src];
+          if (s.dst === 15) { const s01 = BIPOLAR_SRC[s.src] ? 0.5 + 0.5 * sv : sv; mAmpF *= s.amt >= 0 ? 1 - s.amt * (1 - s01) : 1 + s.amt * s01; }
+          else mods[s.dst] += s.amt * sv;
+        }
+        w1c = Math.max(0, Math.min(3, w1 + 1.5 * mods[3])); w2c = Math.max(0, Math.min(3, w2 + 1.5 * mods[3]));
+        nsLm = nsL * Math.max(0, 1 + mods[4]);
+        preC = pre * Math.pow(10, 18 * mods[9] / 20);
+        if (mods[6] !== 0) k = 1 / mapGene(GI['fl.reso'], Math.max(0, Math.min(1, q[GI['fl.reso']] / 65535 + 0.5 * mods[6])));
+        if (mods[13] !== 0) cbD = Math.min(4000, SR / (cbF * Math.pow(2, 2 * mods[13])));
+        if (mods[14] !== 0) dlD = Math.max(1, Math.min(DLM, Math.round(dlT * (1 + 0.2 * mods[14]) * SR)));
+        rmInc = rmF * Math.pow(2, 3 * mods[10]) / SR; fsInc = (fsF + 500 * mods[11]) / SR; bcInc = bcRate * Math.pow(2, 3 * mods[12]) / SR;
+        if (f2On) updateF2(f2Fc * Math.pow(2, 5 * mods[7]));
+        if (foOn && mods[8] !== 0) updateFormant(foVowel + 2 * mods[8]);
+      }
       let lp = 0, lc = 0, la = 1, lf = 0;
       for (let j = 0; j < 2; j++) {
         const L = lfo[j];
@@ -524,17 +887,45 @@ function renderRaw(q, seed) {
         lph[j] += L.rate * CTRL / SR;
         if (lph[j] >= 1) { lph[j] -= 1; lsh[j] = rngS() * 2 - 1; }
       }
-      const t = n / SR;
+      const t = (n - evStart) / SR;
       const lin = Math.max(0, 1 - t / peTime);
       const peOff = peAmt * (peShape * lin + (1 - peShape) * peExp);
-      const f = f1base * Math.pow(2, (peOff + lp) / 12);
-      inc1 = Math.min(f, NYQ) / SR; inc2 = Math.min(f * intRatio, NYQ) / SR;
+      let stv = peOff + lp;
+      if (rpOn) stv += rpSt;
+      if (mxOn) stv += 24 * mods[0];
+      const pf = Math.pow(2, stv / 12);
+      const f = f1base * pf;
+      inc1 = Math.min(f, NYQ) / SR; inc2 = Math.min(f * (mxOn ? intRatio * Math.pow(2, mods[1]) : intRatio), NYQ) / SR;
       idx1 = I1 * Math.max(0, 1 + lf); idx2 = I2 * Math.max(0, 1 + lf);
+      if (mxOn) { const fm = Math.max(0, 1 + mods[2]); idx1 *= fm; idx2 *= fm; }
       ampMod = la;
+      if (mxOn) { ampMod = la * mAmpF; lc += 5 * mods[5]; }
       let fc = fc0 * Math.pow(2, fEnvAmt * fEnv + lc);
       fc = fc < 20 ? 20 : fc > NYQ ? NYQ : fc;
       const g = Math.tan(Math.PI * fc / SR);
       a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2;
+      if (mdOn) {
+        // retune the modal bank (it follows the pitch envelope, LFO and matrix); modes above 0.45·sr are muted
+        for (let m = 0; m < NM; m++) {
+          // a mode above 0.45·sr is muted but keeps ringing at that limit, so it returns when the pitch falls
+          let fm = mdPitch * pf * mRatio[m];
+          mMute[m] = fm >= NYQ ? 1 : 0;
+          if (fm > NYQ) fm = NYQ;
+          const ph = fm / SR, c = sinT(ph + 0.25), s = sinT(ph), nrm = mR[m] / Math.sqrt(c * c + s * s);
+          mPc[m] = c * nrm; mPs[m] = s * nrm;
+          if (Math.abs(mRe[m]) < TINY) mRe[m] = 0;
+          if (Math.abs(mIm[m]) < TINY) mIm[m] = 0;
+        }
+      }
+      if (sb2) {
+        if (Math.abs(ksLp) < TINY) ksLp = 0;
+        if (Math.abs(exLp) < TINY) exLp = 0;
+        if (Math.abs(f2c1) < TINY) f2c1 = 0;
+        if (Math.abs(f2c2) < TINY) f2c2 = 0;
+        for (let j = 0; j < 8; j++) if (Math.abs(rvLp[j]) < TINY) rvLp[j] = 0;
+        for (let j = 0; j < 3; j++) { if (Math.abs(foC1[j]) < TINY) foC1[j] = 0; if (Math.abs(foC2[j]) < TINY) foC2[j] = 0; }
+        for (let j = 0; j < 16; j++) { if (Math.abs(hA[j]) < TINY) hA[j] = 0; if (Math.abs(hB[j]) < TINY) hB[j] = 0; }
+      }
     }
     peExp *= peMul; fEnv *= feMul;
 
@@ -544,17 +935,18 @@ function renderRaw(q, seed) {
       ph1 += inc1; if (ph1 >= 1) ph1 -= 1;
       mph1 += inc1 * r1; mph1 -= Math.floor(mph1);
       let p = ph1 + idx1 * INV2PI * sinT(mph1); p -= Math.floor(p);
-      x += L1 * oscVal(p, inc1, w1);
+      x += L1 * oscVal(p, inc1, w1c);
     }
     if (L2 > 0) {
       ph2 += inc2; if (ph2 >= 1) ph2 -= 1;
       mph2 += inc2 * r2; mph2 -= Math.floor(mph2);
       let p = ph2 + idx2 * INV2PI * sinT(mph2); p -= Math.floor(p);
-      x += L2 * oscVal(p, inc2, w2);
+      x += L2 * oscVal(p, inc2, w2c);
     }
     if (nsL > 0) {
-      nsLp += nsA * ((rngN() * 2 - 1) - nsLp);
-      x += nsLp * nsL * nsEnv;
+      if (nsType === 0) nsLp += nsA * ((rngN() * 2 - 1) - nsLp);
+      else nsLp += nsA * (noiseColour() - nsLp);
+      x += nsLp * nsLm * nsEnv;
       nsEnv *= nsMul;
     }
     // TPT state-variable filter
@@ -563,15 +955,92 @@ function renderRaw(q, seed) {
     let y = ft === 0 ? v2 : ft === 1 ? v1 : x - k * v1 - v2;
     // drive
     if (drMix > 0) {
-      let d = y * pre;
+      let d = y * preC;
       d = drType === 0 ? Math.tanh(d) : drType === 1 ? (d > 1 ? 1 : d < -1 ? -1 : d) : fold(d);
       y = y * (1 - drMix) + d * drMix;
     }
-    // amp envelope
-    if (n < atkN) amp = n / atkN;
-    else if (n < gateN) { amp = sus + dv; dv *= decMul; }
-    else { if (!released) { released = true; relLevel = amp; } relLevel *= relMul; amp = relLevel; }
+    // amp envelope (the repeater restarts it from its current level towards decay^k)
+    if (!rpOn) {
+      if (n < atkN) amp = n / atkN;
+      else if (n < gateN) { amp = sus + dv; dv *= decMul; }
+      else { if (!released) { released = true; relLevel = amp; } relLevel *= relMul; amp = relLevel; }
+    } else {
+      const nl = n - evStart;
+      if (nl < atkN) amp = a0 + (lev - a0) * nl / atkN;
+      else if (nl < gateN) { amp = lev * (sus + dv); dv *= decMul; }
+      else { if (!released) { released = true; relLevel = amp; } relLevel *= relMul; amp = relLevel; }
+    }
     y *= amp * ampMod;
+    // body: exciter → modal bank and string, after the amp envelope so they ring past it (A-D2 step 2)
+    if (exOn) {
+      const en = n - evStart;
+      let raw;
+      if (exType === 0) raw = en === 0 ? lev : 0;
+      else if (exType === 1) raw = en < exLenN ? lev * (1 - Math.cos(2 * Math.PI * (en + 0.5) / exLenN)) / exLenN : 0;
+      else if (exType === 2) raw = en < exLenN ? lev * (rngE() * 2 - 1) * 1.7 / Math.sqrt(exLenN) : 0;
+      else raw = y;
+      exLp += exA * (raw - exLp);
+      const e = exLp;
+      let body = 0;
+      if (mdOn) {
+        let M = 0;
+        for (let m = 0; m < NM; m++) {
+          const re = mRe[m], im = mIm[m];
+          mRe[m] = mPc[m] * re - mPs[m] * im + e * mIn[m];
+          mIm[m] = mPs[m] * re + mPc[m] * im;
+          if (!mMute[m]) M += mAmp[m] * mIm[m];
+        }
+        body += mdL * M;
+      }
+      if (ksOn) {
+        const eh = e - exHist[(ksW - ksPosN) & KSM]; // pluck-position comb on the excitation
+        exHist[ksW & KSM] = e;
+        const rp = ksW - ksD, ri = Math.floor(rp), fr = rp - ri;
+        const ra = ksBuf[ri & KSM], rb = ksBuf[(ri + 1) & KSM], rd = ra + (rb - ra) * fr;
+        ksLp += ksA * (rd - ksLp);
+        const ap = ksC * (ksLp - apY) + apX; apX = ksLp; apY = ap;
+        let w = eh * ksIn + ksG * ap;
+        if (w > -TINY && w < TINY) w = 0;
+        ksBuf[ksW & KSM] = w; ksW++;
+        body += ksL * rd;
+        const aw = w < 0 ? -w : w; if (aw * ksL > tailPk) tailPk = aw * ksL;
+      }
+      y += body;
+    }
+    // shape: second filter → formant → ring → shift → crush, each crossfaded by its mix (A-D2 step 3)
+    if (f2On) {
+      const u3 = y - f2c2, u1 = f2a1 * f2c1 + f2a2 * u3, u2 = f2c2 + f2a2 * f2c1 + f2a3 * u3;
+      f2c1 = 2 * u1 - f2c1; f2c2 = 2 * u2 - f2c2;
+      const o = f2Type === 0 ? u2 : f2Type === 1 ? f2k * u1 : f2Type === 2 ? y - f2k * u1 - u2 : y - f2k * u1;
+      y += f2Mix * (o - y);
+    }
+    if (foOn) {
+      let o = 0;
+      for (let j = 0; j < 3; j++) {
+        const u3 = y - foC2[j], u1 = foA1[j] * foC1[j] + foA2[j] * u3, u2 = foC2[j] + foA2[j] * foC1[j] + foA3[j] * u3;
+        foC1[j] = 2 * u1 - foC1[j]; foC2[j] = 2 * u2 - foC2[j];
+        o += FORMANT_GAIN[j] * foK * u1;
+      }
+      y += foMix * (2 * o - y);
+    }
+    if (rmOn) { rmPh += rmInc; rmPh -= Math.floor(rmPh); y += rmMix * (y * sinT(rmPh) - y); }
+    if (fsOn) {
+      let a = y, b = y;
+      for (let j = 0; j < 4; j++) {
+        const o = 4 * j;
+        const ya = HIL_A[j] * (a + hA[o + 3]) - hA[o + 1]; hA[o + 1] = hA[o]; hA[o] = a; hA[o + 3] = hA[o + 2]; hA[o + 2] = ya; a = ya;
+        const yb = HIL_B[j] * (b + hB[o + 3]) - hB[o + 1]; hB[o + 1] = hB[o]; hB[o] = b; hB[o + 3] = hB[o + 2]; hB[o + 2] = yb; b = yb;
+      }
+      const I = hDelay; hDelay = a; // path A is delayed one sample to sit 90° from path B
+      fsPh += fsInc; fsPh -= Math.floor(fsPh);
+      const o = I * sinT(fsPh + 0.25) + b * sinT(fsPh);
+      y += fsMix * (o - y);
+    }
+    if (bcOn) {
+      bcAcc += bcInc;
+      if (bcAcc >= 1) { bcAcc -= Math.floor(bcAcc); bcHold = (y > -1e-5 && y < 1e-5) ? 0 : (Math.floor(y / bcStep) + 0.5) * bcStep; }
+      y += bcMix * (bcHold - y);
+    }
     // feedback comb
     if (cbMix > 0) {
       const rp = cbW - cbD, ri = Math.floor(rp), fr = rp - ri;
@@ -579,13 +1048,40 @@ function renderRaw(q, seed) {
       const wv = y + cbFb * (ca + (cbb - ca) * fr);
       cb[cbW & 4095] = wv; cbW++;
       y = y * (1 - cbMix) + wv * cbScale * cbMix;
+      if (sb2) { const aw = wv < 0 ? -wv : wv; if (aw * cbMix > tailPk) tailPk = aw * cbMix; }
     }
     // delay with damped feedback
     if (dlMix > 0) {
       const rd = dl[(dlW - dlD) & DLM];
       dlLp += dlA * (rd - dlLp);
       dl[dlW & DLM] = y + dlFb * dlLp; dlW++;
+      if (sb2) { const aw = Math.abs(dl[(dlW - 1) & DLM]); if (aw * dlMix > tailPk) tailPk = aw * dlMix; }
       y += dlMix * rd;
+    }
+    // reverb: input allpasses → 8-line FDN (Hadamard), damped lines (A-D1)
+    if (rvOn) {
+      let s = y;
+      for (let j = 0; j < 2; j++) {
+        const buf = rvAp[j], d = RV_AP[j], z = buf[(rvW - d) & 511];
+        let w = s - RV_APG * z; if (w > -TINY && w < TINY) w = 0;
+        buf[rvW & 511] = w; s = z + RV_APG * w;
+      }
+      let wet = 0;
+      for (let i = 0; i < 8; i++) {
+        const o = rvLines[i * 4096 + ((rvW - RV_D[i]) & 4095)];
+        wet += (i & 1) ? -o : o;
+        rvLp[i] += rvA * (o - rvLp[i]); rvS[i] = rvLp[i] * rvG[i];
+      }
+      // fast 8-point Hadamard, scaled to stay orthonormal
+      for (let h = 1; h < 8; h <<= 1) for (let i = 0; i < 8; i += h << 1) for (let j = i; j < i + h; j++) { const a = rvS[j], b = rvS[j + h]; rvS[j] = a + b; rvS[j + h] = a - b; }
+      for (let i = 0; i < 8; i++) {
+        let w = s + rvS[i] * 0.35355339059327373;
+        if (w > -TINY && w < TINY) w = 0;
+        rvLines[i * 4096 + (rvW & 4095)] = w;
+        const aw = w < 0 ? -w : w; if (aw * rvMix > tailPk) tailPk = aw * rvMix;
+      }
+      rvW++;
+      y = y * (1 - rvMix) + 0.35 * wet * rvMix;
     }
     out[n] = y;
     const ay = y < 0 ? -y : y;
@@ -593,16 +1089,24 @@ function renderRaw(q, seed) {
     if (ay > peak) peak = ay;
     if (ay > winPeak) winPeak = ay;
     if ((n & 1023) === 1023) {
-      // stop early once the gate is over and every tail is below -70 dB re peak (D1)
-      if (released && amp < 3e-4 && winPeak <= peak * 3e-4) { len = n + 1; break; }
-      winPeak = 0;
+      // stop early once the gate is over and every tail is below -70 dB re peak (D1, A-D2)
+      if (released && amp < 3e-4 && winPeak <= peak * 3e-4 && (!sb2 || sb2TailsQuiet(n))) { len = n + 1; break; }
+      winPeak = 0; tailPk = 0;
     }
   }
-  return { out, len, invalid };
+  function sb2TailsQuiet(n) {
+    if (rpOn && nextEv < evT.length) return false;
+    if (exOn && n - evStart < exLenN + 2) return false;
+    let pk = tailPk;
+    if (ksOn) for (let i = 0; i <= KSM; i++) { const a = Math.abs(ksBuf[i]) * ksL; if (a > pk) pk = a; } // a low string's period can exceed the window
+    if (mdOn) for (let m = 0; m < NM; m++) { const a = (Math.abs(mRe[m]) + Math.abs(mIm[m])) * mAmp[m] * mdL; if (a > pk) pk = a; }
+    return pk <= peak * 3e-4;
+  }
+  return { out, len, invalid, maxN };
 }
 
 /* =====================================================================
-   5. ANALYSIS AND SAFETY  (D9, D12)
+   5. ANALYSIS AND SAFETY  (D9, D12; SB2: A-D7, A-D11)
    ===================================================================== */
 const dbToLin = d => Math.pow(10, d / 20);
 const KS = { b: [1.53512485958697, -2.69169618940638, 1.19839281085285], a: [1, -1.69065929318241, 0.73248077421585] };
@@ -685,8 +1189,12 @@ const BAND_BINS = (() => {
   return e;
 })();
 const FEAT_W = new Float32Array(28).fill(1); for (let i = 23; i < 28; i++) FEAT_W[i] = 0.5;
+const HI_BIN = Math.round(6000 * FFT_N / SR);
 
-/** 28-number feature vector (D12) plus centroid (Hz) and rumble ratio for safety. */
+/**
+ * 28-number feature vector (D12) plus the numbers safety needs: centroid (Hz), mean flatness,
+ * energy shares below 20 and 30 Hz and above 6 kHz (A-D7).
+ */
 function computeFeatures(x, len) {
   const f = new Float32Array(28);
   let peak = 0, peakIdx = 0;
@@ -718,8 +1226,8 @@ function computeFeatures(x, len) {
     if (fr < nFrames / 2) { eN += cn; eD += fe; } else { lN += cn; lD += fe; }
     if (fe > 1e-12) { const geo = Math.exp(logS / HALF), ar = fe / HALF; flatS += (geo / ar) * fe; flatW += fe; }
   }
-  let tot = 0, cnum = 0;
-  for (let kk = 1; kk <= HALF; kk++) { tot += Sum[kk]; cnum += kk * binHz * Sum[kk]; }
+  let tot = 0, cnum = 0, hi = 0;
+  for (let kk = 1; kk <= HALF; kk++) { tot += Sum[kk]; cnum += kk * binHz * Sum[kk]; if (kk >= HI_BIN) hi += Sum[kk]; }
   tot = tot || 1e-20;
   for (let b = 0; b < 12; b++) {
     let be = 0; for (let kk = BAND_BINS[b]; kk < BAND_BINS[b + 1] && kk <= HALF; kk++) be += Sum[kk];
@@ -733,23 +1241,48 @@ function computeFeatures(x, len) {
   let zc = 0; for (let n = 1; n < len; n++) if ((x[n] >= 0) !== (x[n - 1] >= 0)) zc++;
   f[26] = Math.min(1, zc / len * 10);
   f[27] = Math.log10(Math.max(1, peakIdx / 48)) / 3;
-  // rumble: energy share below ~40 Hz (two cascaded one-pole low-passes)
-  const ra = 1 - Math.exp(-2 * Math.PI * 40 / SR);
-  let l1 = 0, l2 = 0, eLow = 0, eAll = 0;
-  for (let n = 0; n < len; n++) { l1 += ra * (x[n] - l1); l2 += ra * (l1 - l2); eLow += l2 * l2; eAll += x[n] * x[n]; }
-  return { f, centroid, rumble: eAll > 0 ? eLow / eAll : 0 };
+  return { f, centroid, flat: f[25], hiShare: hi / tot };
+}
+/** Infrasound (A-D7): rumble when > 50 % of the energy is below ~20 Hz or > 80 % below ~30 Hz (2-pole Butterworth LPs at 25 and 35 Hz). */
+function lpEnergy(x, len, fc) {
+  const w = 2 * Math.PI * fc / SR, al = Math.sin(w) / (2 * Math.SQRT1_2), c = Math.cos(w), a0 = 1 + al;
+  const b0 = (1 - c) / 2 / a0, b1 = (1 - c) / a0, a1 = -2 * c / a0, a2 = (1 - al) / a0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0, e = 0;
+  for (let n = 0; n < len; n++) { const s = x[n], y = b0 * s + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = s; y2 = y1; y1 = y; e += y * y; }
+  return e;
+}
+function isRumble(raw, len) {
+  // a DC offset is not infrasound (the DC blocker removes it): take it out first with a ~5 Hz high-pass
+  const x = new Float32Array(len), R = 1 - 2 * Math.PI * 5 / SR;
+  let px = 0, py = 0, eAll = 0;
+  for (let n = 0; n < len; n++) { const s = raw[n]; py = s - px + R * py; px = s; x[n] = py; eAll += py * py; }
+  return eAll > 0 && (lpEnergy(x, len, 25) / eAll > 0.5 || lpEnergy(x, len, 35) / eAll > 0.8);
 }
 function fdist(a, b) {
   let s = 0; for (let i = 0; i < 28; i++) { const d = a[i] - b[i]; s += FEAT_W[i] * d * d; }
   return Math.sqrt(s);
 }
+/** Sub excursion (A-D7): RMS of the < 80 Hz component over any 1 s window (250 ms hop), in dBFS. */
+const SUB_WIN = SR, SUB_HOP = SR / 4, SUB_LIMIT_DB = -16;
+function subRmsDb(x, len) {
+  const a = 1 - Math.exp(-2 * Math.PI * 80 / SR);
+  const ps = new Float64Array(len + 1);
+  let l1 = 0, l2 = 0;
+  for (let n = 0; n < len; n++) { l1 += a * (x[n] - l1); l2 += a * (l1 - l2); ps[n + 1] = ps[n] + l2 * l2; }
+  let ms = 0;
+  if (len <= SUB_WIN) ms = ps[len] / SUB_WIN;
+  else for (let s = 0; s + SUB_WIN <= len; s += SUB_HOP) { const m = (ps[s + SUB_WIN] - ps[s]) / SUB_WIN; if (m > ms) ms = m; }
+  return ms > 0 ? 10 * Math.log10(ms) : -Infinity;
+}
 
 /**
- * The safety pipeline (D9). Every buffer that is played, drawn or exported passes here.
- * Returns { samples, len, reason, features, loudness }. `reason` is null when every check passes.
+ * The safety pipeline (D9, A-D7). Every buffer that is played, drawn or exported passes here.
+ * Returns { samples, len, reason, reasonRelaxed, features, loudness }. `reason` is null when every check passes;
+ * `reasonRelaxed` uses the relaxed high-frequency rule of Drums & hats and Glitch (see reasonIn).
  * Callers decide whether a reason rejects (machine candidates) or only warns (user-supplied genomes).
+ * `cap` is the genome's own length ceiling in samples.
  */
-function safetyProcess(raw, rawLen) {
+function safetyProcess(raw, rawLen, cap = MAX_LEN) {
   let reason = null;
   // 1. non-finite or absurd peaks
   for (let n = 0; n < rawLen; n++) { if (!(Math.abs(raw[n]) <= 1000)) { reason = 'invalid'; break; } }
@@ -759,7 +1292,9 @@ function safetyProcess(raw, rawLen) {
     let ac = 0; for (let n = 0; n < rawLen; n++) { const d = raw[n] - mean; ac += d * d; }
     if (Math.sqrt(ac / Math.max(1, rawLen)) < 1e-4) reason = 'silence';
   }
-  if (reason === 'invalid') return { samples: new Float32Array(MIN_LEN), len: MIN_LEN, reason, features: computeFeatures(new Float32Array(MIN_LEN), MIN_LEN).f, loudness: -Infinity };
+  if (reason === 'invalid') return { samples: new Float32Array(MIN_LEN), len: MIN_LEN, reason, reasonRelaxed: reason, features: computeFeatures(new Float32Array(MIN_LEN), MIN_LEN).f, loudness: -Infinity };
+  // infrasound is judged on the raw signal, before the DC blocker removes it and normalising overloads the limiter
+  if (!reason && isRumble(raw, rawLen)) reason = 'rumble';
   // 2. DC blocker and 1 ms fade-in
   const blen = Math.max(rawLen, MIN_LEN);
   const x = new Float32Array(blen);
@@ -767,6 +1302,7 @@ function safetyProcess(raw, rawLen) {
   let px = 0, py = 0;
   for (let n = 0; n < rawLen; n++) { const s = raw[n]; py = s - px + R * py; px = s; x[n] = py; }
   for (let n = 0; n < 48 && n < blen; n++) x[n] *= n / 48;
+
   // 3-5. normalise to -18 dB, limit, re-measure and correct (a few passes so limiting does not leave it quiet)
   const L0 = kLoudness(x, blen);
   const MAXG = dbToLin(30);
@@ -794,29 +1330,40 @@ function safetyProcess(raw, rawLen) {
     if (a > t60) last = n;
     if (a > t40) { if (first < 0) first = n; lastLoud = n; }
   }
-  const end = Math.min(MAX_LEN, Math.max(MIN_LEN, last + 960));
+  const end = Math.min(cap, Math.max(MIN_LEN, last + 960));
   const out = new Float32Array(end); out.set(z.subarray(0, Math.min(end, blen)));
   const F = 960;
   for (let i = 0; i < F; i++) { const n = end - F + i; if (n >= 0) out[n] *= 1 - (i + 1) / F; }
   if (!reason && pk > 0 && (first < 0 || lastLoud - first < 1440)) reason = 'click';
-  // 7. spectral checks
+  // 7. spectral checks (A-D7)
   const feat = computeFeatures(out, end);
-  if (!reason && feat.centroid > 8000) reason = 'piercing';
-  if (!reason && feat.rumble > 0.5) reason = 'rumble';
-  return { samples: out, len: end, reason, features: feat.f, loudness: kLoudness(out, end) };
+  const loudDur = first < 0 ? 0 : (lastLoud - first) / SR;
+  const strictHi = feat.centroid > 8000;
+  const relaxedHi = feat.centroid > 16000 || (feat.hiShare > 0.5 && feat.flat < 0.15 && loudDur > 0.15);
+  const tail = subRmsDb(out, end) > SUB_LIMIT_DB ? 'sub excursion' : null;
+  const reasonStrict = reason || (strictHi ? 'piercing' : tail);
+  const reasonRelaxed = reason || (relaxedHi ? 'piercing' : tail);
+  return { samples: out, len: end, reason: reasonStrict, reasonRelaxed, features: feat.f, loudness: kLoudness(out, end) };
 }
+/** The safety verdict for a breed's category: only Drums & hats and Glitch use the relaxed high-frequency rule. */
+function reasonIn(r, cat) { return isRelaxedCat(cat) ? r.reasonRelaxed : r.reason; }
 
-// Render cache: code → safety result (LRU, 300 entries; D27)
-const RENDER_CACHE = new Map();
+// Render cache: code → safety result, limited by bytes because an 8 s sound is 1.5 MB (A-D17)
+const RENDER_CACHE = new Map(), CACHE_BYTES = 64 * 1024 * 1024;
+let cacheBytes = 0;
 function renderCode(code) {
   let r = RENDER_CACHE.get(code);
   if (r) { RENDER_CACHE.delete(code); RENDER_CACHE.set(code, r); return r; }
   const { q, seed } = decode(code);
   const raw = renderRaw(q, seed);
-  r = safetyProcess(raw.out, raw.invalid ? raw.len : raw.len);
-  if (raw.invalid) r.reason = 'invalid';
+  r = safetyProcess(raw.out, raw.len, raw.maxN);
+  if (raw.invalid) { r.reason = 'invalid'; r.reasonRelaxed = 'invalid'; }
   RENDER_CACHE.set(code, r);
-  if (RENDER_CACHE.size > 300) RENDER_CACHE.delete(RENDER_CACHE.keys().next().value);
+  cacheBytes += r.samples.byteLength;
+  while (cacheBytes > CACHE_BYTES && RENDER_CACHE.size > 1) {
+    const k0 = RENDER_CACHE.keys().next().value;
+    cacheBytes -= RENDER_CACHE.get(k0).samples.byteLength; RENDER_CACHE.delete(k0);
+  }
   return r;
 }
 function fnv1a(samples) {
@@ -826,12 +1373,27 @@ function fnv1a(samples) {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+/**
+ * Estimated render cost (A-D11) from the genome alone, in ms on one thread: per second of gl.maxLen,
+ * the base voice plus safety and features, plus each active module. Measured in headless Chromium
+ * (see SPEC decision log); it is an upper bound because renders stop early on quiet tails.
+ */
+const COST_BASE = 7.5;
+const COST = { EXCITER: 0.2, MODAL: 3.0, STRING: 0.4, REPEAT: 0.2, FILTER2: 0.4, FORMANT: 0.3, RING: 0.2, SHIFT: 0.5, CRUSH: 0.2, REVERB: 1.7, MODSRC: 1.0, MX1: 1.0, MX2: 1.0, MX3: 1.0, MX4: 1.0 };
+const BREED_COST = 1200;
+function costOf(q) {
+  const m = activeMask(q);
+  let c = COST_BASE;
+  OPT_MODULES.forEach((mod, b) => { if (m & (1 << b)) c += COST[mod.id]; });
+  return c * MAXLEN_S[mapGene(GI['gl.maxLen'], q[GI['gl.maxLen']] / 65535)];
+}
+
 /* =====================================================================
-   6. BREEDING  (D13-D19)
+   6. BREEDING  (D13-D19; SB2: A-D8, A-D11)
    ===================================================================== */
 // A known-safe fallback sound: a soft plucked tone (used only when every candidate fails).
 const DEFAULT_GENOME = (() => {
-  const g = new Float64Array(NG);
+  const g = Float64Array.from(SB1_FILL, v => v / 65535);
   const set = (id, v) => { g[GI[id]] = v; };
   set('o1.wave', 0.15); set('o1.pitch', 0.549); set('o1.fmRatio', 2.5 / 16); set('o1.fmDepth', 0.25); set('o1.level', 0.8);
   set('o2.wave', 0.4); set('o2.interval', 0.6); set('o2.fmRatio', 2.5 / 16); set('o2.fmDepth', 0); set('o2.level', 0.4);
@@ -867,11 +1429,32 @@ function reflectInto(g, lo, hi) {
   for (let k = 0; k < 4 && (g < lo || g > hi); k++) { if (g < lo) g = lo + (lo - g); if (g > hi) g = hi - (g - hi); }
   return Math.max(lo, Math.min(hi, g));
 }
+/** Can this enabler be off inside [lo, hi]? */
+function offAllowed(i, lo, hi) { return EN_KIND[i] === 'amt' ? lo <= 0.5 && hi >= 0.5 : lo < DEAD; }
+/** A value inside [lo, hi] that switches the module on (A-D8: uniform above the dead zone). */
+function drawOn(i, lo, hi, rng) {
+  if (EN_KIND[i] === 'amt') {
+    let g = lo + rng() * (hi - lo);
+    if (Math.abs(2 * g - 1) < MX_DEAD) g = g < 0.5 ? 0.5 - MX_DEAD : 0.5 + MX_DEAD;
+    return Math.max(lo, Math.min(hi, g));
+  }
+  const a = Math.max(lo, DEAD + 1e-4);
+  return a > hi ? lo : a + rng() * (hi - a);
+}
+/** Random genomes leave each optional module off with probability P_OFF (or the category's own), A-D8. */
 function randomGenome(cat, rng) {
-  const R = CAT_RANGES[cat] || CAT_RANGES.anything;
+  const def = CATEGORY_DEFS[cat] || CATEGORY_DEFS.anything, R = CAT_RANGES[cat] || CAT_RANGES.anything;
   const q = new Uint16Array(NG);
-  for (let i = 0; i < NG; i++) q[i] = quant(R[2 * i] + rng() * (R[2 * i + 1] - R[2 * i]));
-  return { q, seed: Math.floor(rng() * 4294967296) >>> 0 };
+  for (let i = 0; i < NG; i++) {
+    const lo = R[2 * i], hi = R[2 * i + 1];
+    let g;
+    if (EN_KIND[i]) {
+      const p = def.poff && def.poff[GENES[i].id] !== undefined ? def.poff[GENES[i].id] : P_OFF;
+      g = offAllowed(i, lo, hi) && rng() < p ? offG(i) : drawOn(i, lo, hi, rng);
+    } else g = lo + rng() * (hi - lo);
+    q[i] = quant(g);
+  }
+  return { q: canonical(q), seed: Math.floor(rng() * 4294967296) >>> 0 };
 }
 /** parents: [{q, seed, w}] in pick order. Returns normalised genes and a seed (D16). */
 function crossover(parents, mode, rng) {
@@ -901,16 +1484,34 @@ function crossover(parents, mode, rng) {
   }
   return { g, seed: parents[seedFrom].seed };
 }
-/** Mutation (D17). Locked genes are never touched; unlocked genes are kept inside the category range. */
+/** Genes that can change the sound: SB1's and those of switched-on modules (A-D8). */
+function audibleMask(q) {
+  const m = activeMask(q), a = new Uint8Array(NG).fill(1);
+  OPT_MODULES.forEach((mod, b) => { if (!(m & (1 << b))) for (const i of mod.genes) a[i] = 0; });
+  for (let i = 0; i < NG; i++) if (EN_KIND[i]) a[i] = 1; // an enabler can always switch its module on
+  return a;
+}
+const sameQ = (a, b) => { for (let i = 0; i < NG; i++) if (a[i] !== b[i]) return false; return true; };
+/** Mutation (D17, A-D8). Locked genes are never touched; unlocked genes are kept inside the category range. */
 function mutate(g, a, cat, locked, rng) {
   const R = CAT_RANGES[cat] || CAT_RANGES.anything;
   const sigma = 0.005 + 0.12 * Math.pow(a, 1.5);
   const pNudge = 0.25 + 0.5 * a, pJump = 0.02 + 0.08 * a;
-  let changed = false;
-  const cont = [];
+  const before = canonical(Uint16Array.from(g, quant));
   for (let i = 0; i < NG; i++) {
     if (locked[i]) continue;
     const lo = R[2 * i], hi = R[2 * i + 1];
+    if (EN_KIND[i]) {
+      // an off module jumps on gently; an on module jumps off half the time
+      const off = isOffG(i, g[i]);
+      if (rng() < pJump) {
+        if (off) switchOn(g, i, EN_KIND[i] === 'amt' ? 0.5 + (rng() < 0.5 ? -1 : 1) * (DEAD + rng() * (0.4 - DEAD)) / 2 : DEAD + 1e-4 + rng() * (0.4 - DEAD), R, locked, rng);
+        else if (rng() < 0.5 && offAllowed(i, lo, hi)) g[i] = offG(i);
+        else g[i] = lo + rng() * (hi - lo);
+      } else if (!off && rng() < pNudge) g[i] += gauss(rng) * sigma;
+      g[i] = reflectInto(g[i], lo, hi);
+      continue;
+    }
     if (IS_DISC[i]) {
       const [b0, b1] = binRange(i, lo, hi);
       if (b1 > b0 && rng() < 2 * pJump) {
@@ -918,25 +1519,50 @@ function mutate(g, a, cat, locked, rng) {
         let nb = b0 + Math.floor(rng() * (b1 - b0));
         if (nb >= cur) nb++;
         if (nb > b1) nb = b0;
-        if (nb !== cur) { g[i] = reflectInto((nb + 0.5) / n, lo, hi); changed = true; }
+        if (nb !== cur) g[i] = reflectInto((nb + 0.5) / n, lo, hi);
       }
       continue;
     }
-    cont.push(i);
-    const before = g[i];
     if (rng() < pNudge) g[i] += gauss(rng) * sigma;
     if (rng() < pJump) g[i] = lo + rng() * (hi - lo);
     g[i] = reflectInto(g[i], lo, hi);
-    if (quant(g[i]) !== quant(before)) changed = true;
   }
-  if (!changed && cont.length) {
-    const i = cont[Math.floor(rng() * cont.length)];
-    g[i] = reflectInto(g[i] + gauss(rng) * Math.max(sigma, 0.02), R[2 * i], R[2 * i + 1]);
+  // a child must differ audibly from its parent: nudge one audible continuous gene if nothing changed (D17)
+  const after = canonical(Uint16Array.from(g, quant));
+  if (sameQ(before, after)) {
+    const aud = audibleMask(after), cont = [];
+    for (let i = 0; i < NG; i++) if (!locked[i] && !IS_DISC[i] && !EN_KIND[i] && aud[i]) cont.push(i);
+    if (cont.length) {
+      const i = cont[Math.floor(rng() * cont.length)];
+      g[i] = reflectInto(g[i] + gauss(rng) * Math.max(sigma, 0.02), R[2 * i], R[2 * i + 1]);
+    }
   }
 }
-function clampUnlocked(g, cat, locked) {
+function clampUnlocked(g, cat, locked, rng = mulberry32(1)) {
   const R = CAT_RANGES[cat] || CAT_RANGES.anything;
-  for (let i = 0; i < NG; i++) if (!locked[i]) g[i] = reflectInto(g[i], R[2 * i], R[2 * i + 1]);
+  for (let i = 0; i < NG; i++) {
+    if (locked[i]) continue;
+    // a category that keeps a module always on switches an off parent's module on afresh, not at its range edge
+    if (EN_KIND[i] && isOffG(i, g[i]) && !offAllowed(i, R[2 * i], R[2 * i + 1])) switchOn(g, i, drawOn(i, R[2 * i], R[2 * i + 1], rng), R, locked, rng);
+    else g[i] = reflectInto(g[i], R[2 * i], R[2 * i + 1]);
+  }
+}
+// The optional modules an enabler switches on, besides its own (the exciter and mod sources are shared).
+const EN_MODULES = {};
+for (const [id, mods] of Object.entries({ 'md.level': ['MODAL', 'EXCITER'], 'ks.level': ['STRING', 'EXCITER'], 'rp.count': ['REPEAT'], 'f2.mix': ['FILTER2'], 'fo.mix': ['FORMANT'],
+  'rm.mix': ['RING'], 'fs.mix': ['SHIFT'], 'bc.mix': ['CRUSH'], 'rv.mix': ['REVERB'], 'mx1.amt': ['MX1', 'MODSRC'], 'mx2.amt': ['MX2', 'MODSRC'], 'mx3.amt': ['MX3', 'MODSRC'], 'mx4.amt': ['MX4', 'MODSRC'] }))
+  EN_MODULES[GI[id]] = mods.map(m => OPT_MODULES.find(o => o.id === m));
+/**
+ * Switch a module on with enabler value v. Genes of modules that were off still hold fill values
+ * (canonical form), so they are drawn afresh inside the category range instead of starting at fill.
+ */
+function switchOn(g, i, v, R, locked, rng) {
+  const before = activeMask(Uint16Array.from(g, quant));
+  g[i] = v;
+  for (const mod of EN_MODULES[i]) {
+    if (before & OPT_BIT[mod.id]) continue;
+    for (const j of mod.genes) if (j !== i && !EN_KIND[j] && !locked[j]) g[j] = R[2 * j] + rng() * (R[2 * j + 1] - R[2 * j]);
+  }
 }
 function applyLocks(g, primaryQ, locked) {
   for (let i = 0; i < NG; i++) if (locked[i]) g[i] = primaryQ[i] / 65535;
@@ -952,12 +1578,13 @@ function makeChild(parents, st, rng) {
   const primary = primaryOf(parents);
   applyLocks(g, primary.q, locked);
   if (!TEST_FLAGS.noMutation) {
-    clampUnlocked(g, st.category, locked);
+    clampUnlocked(g, st.category, locked, rng);
     mutate(g, st.adventurousness, st.category, locked, rng);
   }
   let seed = s0;
   if (!TEST_FLAGS.noMutation && rng() < 0.1 * st.adventurousness) seed = Math.floor(rng() * 4294967296) >>> 0;
-  return { q: Uint16Array.from(g, quant), seed };
+  const q = Uint16Array.from(g, quant);
+  return { q: TEST_FLAGS.noMutation ? q : canonical(q), seed };
 }
 /** A fresh random sound inside the category; locked groups still come from the primary parent (D18). */
 function makeImmigrant(parents, st, rng) {
@@ -965,31 +1592,46 @@ function makeImmigrant(parents, st, rng) {
   if (parents && parents.length) {
     const locked = lockMask(st.locks), p = primaryOf(parents);
     for (let i = 0; i < NG; i++) if (locked[i]) r.q[i] = p.q[i];
+    r.q = canonical(r.q);
   }
   return r;
 }
 function minDist(f, list) { let m = Infinity; for (const o of list) { const d = fdist(f, o); if (d < m) m = d; } return m; }
 
 /**
- * Fill grid slots under hard budgets (D14). slotKinds: array of 'child'|'immigrant'|'random'.
+ * Fill grid slots under hard budgets (D14, A-D11). slotKinds: array of 'child'|'immigrant'|'random'.
+ * A breed stops making new candidates at 60 renders or at BREED_COST estimated ms; there is no wall-clock cap,
+ * so seeded runs repeat exactly. A 6 s safety abort exists only for runaways and counts in `aborts`.
  * onSlot(i, result) is awaited after every slot so tiles appear as they finish.
- * Returns { results: [{code, origin, reason, fallback}], renders, fallbacks }.
+ * Returns { results: [{code, origin, reason, fallback}], renders, fallbacks, cost, aborts }.
  */
 async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
   // A few renders are held back so a fallback can still honour locks and category within the budget.
-  const RESERVE = 6;
-  const ctx = { left: BREED_BUDGET, renders: 0, fallbacks: 0 };
+  // the reserve covers two locked defaults (locks can make them as heavy as the primary); later fallback slots reuse one
+  const DEF_COST = costOf(lockedDefaultQ());
+  const RESERVE = 6, RESERVE_COST = 2 * DEF_COST;
+  const charged = new Set(); // cost is charged once per distinct code in this breed, never by cache state
+  const ctx = { left: BREED_BUDGET, renders: 0, fallbacks: 0, cost: 0, aborts: 0, costOut: false, t0: performance.now() };
   const placed = [], results = [], spares = [];
+  const cat = st.category;
   const scoreOf = r => Math.min((placed.length ? minDist(r.features, placed) : Infinity) / TILE_MIN_DIST,
     (bans.length ? minDist(r.features, bans) : Infinity) / BAN_RADIUS);
+  const canTry = () => {
+    if (!ctx.aborts && performance.now() - ctx.t0 > 6000) ctx.aborts = 1;
+    return ctx.left > RESERVE && !ctx.aborts && !ctx.costOut;
+  };
   const tryMake = (make, tries, origin) => {
     let best = null, bestScore = -1;
-    for (let t = 0; t < tries && ctx.left > RESERVE; t++) {
+    for (let t = 0; t < tries && canTry(); t++) {
       const g = make();
       const code = encode(g.q, g.seed);
+      // every candidate is charged whether or not it is cached, so a seeded run repeats whatever the cache holds
+      const c = charged.has(code) ? 0 : costOf(g.q);
+      if (ctx.cost + c > BREED_COST - RESERVE_COST) { ctx.costOut = true; break; } // the cost budget would be exceeded: stop making candidates
+      ctx.cost += c; ctx.left--; charged.add(code);
+      if (!RENDER_CACHE.has(code)) ctx.renders++;
       const r = renderCode(code);
-      ctx.left--; ctx.renders++;
-      if (r.reason) continue;
+      if (reasonIn(r, cat)) continue;
       const dT = placed.length ? minDist(r.features, placed) : Infinity;
       const dB = bans.length ? minDist(r.features, bans) : Infinity;
       const score = Math.min(dT / TILE_MIN_DIST, dB / BAN_RADIUS);
@@ -1002,22 +1644,30 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
     return best;
   };
   // Last resort: the built-in safe sound, moved into the category and given the locked groups (D14, D18).
-  const lockedDefault = slot => {
+  function lockedDefaultQ() {
     const locked = lockMask(st.locks), g = Float64Array.from(DEFAULT_GENOME.q, v => v / 65535);
-    clampUnlocked(g, st.category, locked);
+    clampUnlocked(g, st.category, locked, mulberry32(DEFAULT_GENOME.seed));
     if (parents && parents.length) applyLocks(g, primaryOf(parents).q, locked);
-    const code = encode(Uint16Array.from(g, quant), (DEFAULT_GENOME.seed + slot) >>> 0);
-    if (!RENDER_CACHE.has(code)) { ctx.left--; ctx.renders++; }
+    return canonical(Uint16Array.from(g, quant));
+  }
+  let lastDefault = null;
+  const lockedDefault = slot => {
+    const q = lockedDefaultQ();
+    let code = encode(q, (DEFAULT_GENOME.seed + slot) >>> 0);
+    // past the budget, repeat the default already made rather than render another
+    if (lastDefault && ctx.cost + DEF_COST > BREED_COST) code = lastDefault;
+    if (!charged.has(code)) { ctx.cost += DEF_COST; charged.add(code); }
+    if (!RENDER_CACHE.has(code)) ctx.renders++;
+    ctx.left--; lastDefault = code;
     return { code, r: renderCode(code), ok: false, origin: 'default' };
   };
   for (let s = 0; s < slotKinds.length; s++) {
     const kind = slotKinds[s];
-    let origin;
     let res = null;
-    if (ctx.left > RESERVE) {
+    if (canTry()) {
       res = kind === 'child' ? tryMake(() => makeChild(parents, st, rng), SLOT_TRIES, 'child')
         : tryMake(() => kind === 'random' ? randomGenome(st.category, rng) : makeImmigrant(parents, st, rng), SLOT_TRIES, kind);
-      if (!res && kind === 'child' && ctx.left > RESERVE) res = tryMake(() => makeImmigrant(parents, st, rng), IMMIGRANT_TRIES, 'immigrant');
+      if (!res && kind === 'child' && canTry()) res = tryMake(() => makeImmigrant(parents, st, rng), IMMIGRANT_TRIES, 'immigrant');
     }
     // Budget spent: reuse the safe candidate rejected earlier that is now furthest from the grid.
     if (!res && spares.length) {
@@ -1026,15 +1676,14 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
       res = { ...spares.splice(bi, 1)[0], ok: false };
     }
     if (!res) res = lockedDefault(s);
-    origin = res.origin;
     let fallback = false;
     if (!res.ok) { fallback = true; ctx.fallbacks++; }
     placed.push(res.r.features);
-    const out = { code: res.code, origin, reason: res.r.reason, fallback };
+    const out = { code: res.code, origin: res.origin, reason: reasonIn(res.r, cat), fallback };
     results.push(out);
     if (onSlot) await onSlot(s, out);
   }
-  return { results, renders: ctx.renders, fallbacks: ctx.fallbacks };
+  return { results, renders: ctx.renders, fallbacks: ctx.fallbacks, cost: Math.round(ctx.cost), aborts: ctx.aborts };
 }
 
 /* =====================================================================
@@ -1144,7 +1793,7 @@ const S = {
   focus: 0, busy: false, pending: null, selNode: null,
   ctx: null, master: null, voice: null, unlocked: false, swallowClick: false, playToken: 0,
   reference: null, ap: { running: false, stop: false },
-  rows: new Map(), lastBreed: { renders: 0, fallbacks: 0, ms: 0 }, brng: null,
+  rows: new Map(), lastBreed: { renders: 0, fallbacks: 0, cost: 0, aborts: 0, ms: 0 }, brng: null,
   ins: null,
 };
 const $ = id => document.getElementById(id);
@@ -1155,8 +1804,9 @@ function nodeOf(id) { return S.nodes.get(id); }
 function genomeOf(node) { return decode(node.code); }
 function hueOf(code) {
   const { q } = decode(code);
-  const g = i => q[i] / 65535;
-  return Math.round(g(0) * 40 + g(14) * 160 + g(10) * 100 + g(3) * 60) % 360; // D6
+  const g = i => q[i] / 65535, m = id => mapGene(GI[id], q[GI[id]] / 65535);
+  // D6, plus body and crush terms that are 0 for SB1 codes so their hue is unchanged (A-D9)
+  return Math.round(g(0) * 40 + g(14) * 160 + g(10) * 100 + g(3) * 60 + m('md.level') * 50 + m('ks.level') * 30 + m('bc.mix') * 70) % 360;
 }
 /** The audio of a node. Stored and user-supplied genomes always render (D9). */
 function audioOf(node) {
@@ -1490,7 +2140,7 @@ function buildGrid() {
         <button class="btn b-code" title="Copy genome code">Code</button>
       </div>`;
     let hoverT = 0;
-    el.addEventListener('pointerenter', () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (S.unlocked) { S.playToken++; playSlot(i); } }, 60); });
+    el.addEventListener('pointerenter', () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (S.unlocked) { S.playToken++; playSlot(i, { maxSec: PREVIEW_SEC }); } }, 60); });
     el.addEventListener('pointerleave', () => clearTimeout(hoverT));
     el.addEventListener('focus', () => { S.focus = i; });
     el.addEventListener('click', e => {
@@ -1564,7 +2214,9 @@ function renderTile(i, full = true) {
   if (n.banned) badges.push('<span class="b-banned">✕ BANNED</span>');
   if (n.fav) badges.push('<span class="b-favd" title="Favourite">★</span>');
   if (n.origin === 'edited') badges.push('<span title="Hand-edited">✎</span>');
-  if (r.reason && ['import', 'edited'].includes(n.origin)) badges.push(`<span class="b-warn" title="Failed safety check: ${r.reason}; played normalised and limited">⚠ ${r.reason}</span>`);
+  const why = reasonIn(r, st().category);
+  if (why && ['import', 'edited', 'default'].includes(n.origin)) badges.push(`<span class="b-warn" title="Failed safety check: ${why}; played normalised and limited">⚠ ${why}</span>`);
+  if (r.len > PREVIEW_SEC * SR) badges.push(`<span class="b-prev" title="Hover plays a ${PREVIEW_SEC} s preview; Play, R and export use the full ${(r.len / SR).toFixed(1)} s">preview</span>`);
   if (sim !== null) badges.push(`<span class="sim" title="Similarity to target">${sim.toFixed(0)}%</span>`);
   el.querySelector('.badges').innerHTML = badges.join('');
   const bp = el.querySelector('.b-pick'); bp.textContent = picked ? '✓ Picked' : 'Pick'; bp.classList.toggle('on', picked); bp.disabled = !!n.banned;
@@ -1705,7 +2357,7 @@ async function makeGeneration({ kind, parentIds = [], stars = {}, carry = null, 
       members = S.pending.slice();
       if (kind === 'import') { depth = 1; }
       if (kind === 'random') depth = 0;
-      S.lastBreed = { renders: res.renders, fallbacks: res.fallbacks, ms: Math.round(performance.now() - t0) };
+      S.lastBreed = { renders: res.renders, fallbacks: res.fallbacks, cost: res.cost, aborts: res.aborts, ms: Math.round(performance.now() - t0) };
     }
     const gen = { id: genId, sessionId: S.session.id, depth, prevGenId: prev ? prev.id : null, undoTo: null,
       members, parentIds: gParents, picks: [], stars: {}, mode: settings.mode, adventurousness: settings.adventurousness,
@@ -1844,19 +2496,48 @@ async function importLineage(j) {
   await activateSession(sess, nodes, gens);
 }
 
-/* ---------- inspector (D24) ---------- */
+/* ---------- inspector (D24, A-D17) ---------- */
 let insT = 0;
+const MODULE_LABELS = { OSC1: 'Oscillator 1', OSC2: 'Oscillator 2', NOISE: 'Noise', FILTER: 'Filter', AMP: 'Amp envelope', PENV: 'Pitch envelope', DRIVE: 'Drive', SPACE: 'Comb and delay',
+  LFO1: 'LFO 1', LFO2: 'LFO 2', GLOBAL: 'Length', EXCITER: 'Exciter', MODAL: 'Modal resonators', STRING: 'String', REPEAT: 'Repeater', FILTER2: 'Filter 2', FORMANT: 'Formant',
+  COLOUR: 'Ring, shift, crush', REVERB: 'Reverb', MODSRC: 'Mod sources', MX1: 'Matrix 1', MX2: 'Matrix 2', MX3: 'Matrix 3', MX4: 'Matrix 4' };
+/** A module is shown collapsed with an "off" badge while it is bypassed. */
+function moduleBypassed(m, q) {
+  const mask = activeMask(q), bit = id => mask & OPT_BIT[id];
+  if (m === 'COLOUR') return !bit('RING') && !bit('SHIFT') && !bit('CRUSH');
+  return OPT_BIT[m] !== undefined && !bit(m);
+}
+function geneRow(i, qv) {
+  const c = GENES[i], lab = `<label for="gs${i}">${c.id}</label>`, out = `<output id="go${i}">${fmtGene(i, qv / 65535)}</output>`;
+  if (c.curve === 'disc') {
+    const cur = mapGene(i, qv / 65535);
+    return `<div class="grow">${lab}<select id="gs${i}" data-i="${i}">${c.labels.map((l, b) => `<option value="${b}"${b === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>${out}</div>`;
+  }
+  return `<div class="grow">${lab}<input type="range" id="gs${i}" data-i="${i}" min="0" max="65535" step="1" value="${qv}">${out}</div>`;
+}
+function refreshInsBadges() {
+  document.querySelectorAll('#insBody details.gmod').forEach(d => {
+    const off = moduleBypassed(d.dataset.mod, S.ins.q), sm = d.querySelector('summary');
+    const b = sm.querySelector('.off');
+    if (off && !b) sm.insertAdjacentHTML('beforeend', ' <span class="off">off</span>');
+    if (!off && b) b.remove();
+  });
+}
 function openInspector(n) {
   if (!n) return;
   const { q, seed } = genomeOf(n);
   S.ins = { src: n, q: Uint16Array.from(q), seed, dirty: false, r: audioOf(n) };
   $('insSrc').innerHTML = nodeTitle(n) + (S.gen.members.includes(n.id) ? '' : ` · Keep replaces tile ${S.focus + 1}`);
   const body = $('insBody');
-  body.innerHTML = MODULES.map((m, mi) => `<div class="gmod"><h3>${m}</h3>${MODULE_GENES[mi].map(i => `<div class="grow"><label for="gs${i}">${GENES[i].id}</label><input type="range" id="gs${i}" data-i="${i}" min="0" max="65535" step="1" value="${q[i]}"><output id="go${i}">${fmtGene(i, q[i] / 65535)}</output></div>`).join('')}</div>`).join('');
+  body.innerHTML = MODULES.map((m, mi) => {
+    const off = moduleBypassed(m, q);
+    return `<details class="gmod" data-mod="${m}"${off ? '' : ' open'}><summary>${MODULE_LABELS[m] || m}${off ? ' <span class="off">off</span>' : ''}</summary>${MODULE_GENES[mi].map(i => geneRow(i, q[i])).join('')}</details>`;
+  }).join('');
   body.oninput = e => {
     const i = +e.target.dataset.i; if (isNaN(i)) return;
-    S.ins.q[i] = +e.target.value; S.ins.dirty = true;
+    S.ins.q[i] = e.target.tagName === 'SELECT' ? quant((+e.target.value + 0.5) / GENES[i].a) : +e.target.value; S.ins.dirty = true;
     $('go' + i).textContent = fmtGene(i, S.ins.q[i] / 65535);
+    refreshInsBadges();
     $('bInsKeep').disabled = false; $('bInsDiscard').disabled = false;
     clearTimeout(insT); insT = setTimeout(renderDraft, 150);
   };
@@ -1868,7 +2549,8 @@ function renderDraft() {
   if (!S.ins) return;
   const code = encode(S.ins.q, S.ins.seed);
   S.ins.r = renderCode(code);
-  $('insWarn').textContent = S.ins.r.reason ? `⚠ ${S.ins.r.reason} (still playable)` : '';
+  const why = reasonIn(S.ins.r, st().category);
+  $('insWarn').textContent = why ? `⚠ ${why} (still playable)` : '';
   drawWave($('insWave'), S.ins.r, hueOf(code));
 }
 function closeInspector() { $('inspector').hidden = true; S.ins = null; }
@@ -1894,13 +2576,13 @@ async function keepEdit() {
 async function loadReference(file) {
   try {
     const ab = await file.arrayBuffer();
-    const oc = new OfflineAudioContext(1, MAX_LEN, SR);
+    const oc = new OfflineAudioContext(1, REF_LEN, SR);
     const buf = await oc.decodeAudioData(ab);
     const n = buf.length, mono = new Float32Array(n);
     for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels; }
     let pk = 0; for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(mono[i]));
     let s0 = 0; const thr = pk * dbToLin(-50); while (s0 < n && Math.abs(mono[s0]) < thr) s0++;
-    const raw = mono.slice(s0, Math.min(n, s0 + MAX_LEN));
+    const raw = mono.slice(s0, Math.min(n, s0 + REF_LEN));
     const r = safetyProcess(raw, raw.length);
     S.reference = { name: file.name, ...r };
     renderRef(); refreshGrid(false); toast('Target loaded: tiles now show similarity');
@@ -2036,7 +2718,7 @@ function onKey(e) {
   const dm = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (dm) {
     const i = +dm[1] - 1; e.preventDefault();
-    if (e.shiftKey) { focusSlot(i); togglePick(i); } else { focusSlot(i); S.playToken++; playSlot(i); }
+    if (e.shiftKey) { focusSlot(i); togglePick(i); } else { focusSlot(i); S.playToken++; playSlot(i, { maxSec: PREVIEW_SEC }); }
     return;
   }
   const n = S.gen && nodeOf(S.gen.members[S.focus]);
@@ -2064,20 +2746,27 @@ function onKey(e) {
 window.__SB = Object.freeze({
   encode: (q, seed) => encode(q, seed),
   decode: code => decode(code),
-  render: code => { const r = renderCode(code); return { samples: r.samples, len: r.len, rejected: !!r.reason, reason: r.reason, loudness: r.loudness }; },
+  render: (code, cat) => { const r = renderCode(code); const why = cat ? reasonIn(r, cat) : r.reason; return { samples: r.samples, len: r.len, rejected: !!why, reason: why, reasonRelaxed: r.reasonRelaxed, loudness: r.loudness }; },
+  renderRaw: code => { const { q, seed } = decode(code); const r = renderRaw(q, seed); return { samples: r.out.slice(0, r.len), len: r.len, maxN: r.maxN, invalid: r.invalid }; },
+  cost: code => costOf(decode(code).q),
+  hue: code => hueOf(code),
+  canonical: q => canonical(q),
+  // fixture entries for codes (A-AC2): what the SB1 fixture records, computed by this build
+  fixture: codes => codes.map(code => { const r = renderCode(code); return { code, hash: fnv1a(r.samples), len: r.len, hue: hueOf(code), reason: r.reason }; }),
   features: code => Array.from(renderCode(code).features),
   hash: samples => fnv1a(samples),
-  safety: samples => { const r = safetyProcess(samples, samples.length); return { rejected: !!r.reason, reason: r.reason, len: r.len, samples: r.samples, loudness: r.loudness }; },
+  safety: (samples, cat) => { const r = safetyProcess(samples, samples.length, Math.max(MIN_LEN, samples.length)); const why = cat ? reasonIn(r, cat) : r.reason; return { rejected: !!why, reason: why, reasonRelaxed: r.reasonRelaxed, len: r.len, samples: r.samples, loudness: r.loudness }; },
   state: () => ({
     genId: S.gen && S.gen.id, depth: S.gen && S.gen.depth, members: S.gen ? S.gen.members.map(id => ({ id, ...nodeOf(id), features: undefined })) : [],
     picks: S.gen ? [...S.gen.picks] : [], stars: S.gen ? { ...S.gen.stars } : {}, settings: S.session ? JSON.parse(JSON.stringify(st())) : null,
     busy: S.busy, lastBreed: { ...S.lastBreed }, readyAt: S.readyAt, nodeCount: S.nodes.size, genCount: S.gens.size, dbOk: DB.ok, sessionId: S.session && S.session.id,
     audioRunning: !!(S.ctx && S.ctx.state === 'running'), playing: !!S.voice, redo: S.redo.length,
+    playingSec: S.voice ? S.voice.src.buffer.duration : 0, renderer: 'main', fallbacks: S.lastBreed.fallbacks, aborts: S.lastBreed.aborts, cacheBytes,
   }),
   breed: () => breed(),
   setTestFlags: f => Object.assign(TEST_FLAGS, f),
   // test helpers (Playwright): pure engine functions and UI actions
-  engine: { randomGenome, makeChild, makeImmigrant, crossover, mulberry32, GENES, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
+  engine: { randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
   ui: { togglePick, cycleStars, toggleBan: id => toggleBan(nodeOf(id)), toggleFav: id => toggleFav(nodeOf(id)), undo, redo, newRandom, importCode, breedFromNode: id => breedFromNode(nodeOf(id)), openGeneration, importLineage, setSetting, nodes: () => [...S.nodes.values()].map(n => ({ ...n, features: undefined })), gens: () => [...S.gens.values()], treeView: () => ({ ...TV }), drawTree, fitTree, openInspector: id => openInspector(nodeOf(id)), keepEdit, runAutopilot, setReference: (code, name) => { const r = renderCode(code); S.reference = { name: name || 'reference', ...r }; renderRef(); refreshGrid(false); }, stopAutopilot: () => { S.ap.stop = true; }, syntheticTree: n => { const base = [...S.nodes.values()]; let prev = base.slice(-9); for (let i = 0; i < n; i++) { const p = prev[i % prev.length]; const nn = { id: uid('n'), sessionId: S.session.id, code: p.code, parents: [p.id], depth: p.depth + 1 + Math.floor(i / 400), origin: 'child', created: Date.now() + i }; S.nodes.set(nn.id, nn); placeNode(nn); if (i % 3 === 0) prev.push(nn); } drawTreeSoon(); } },
 });
 

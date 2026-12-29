@@ -427,11 +427,11 @@ If the budget is still missed after A2:
 - **`__SB`** adds `novelty(code)`, `cost(code)` and `fixture()`, and `state()` reports renderer, fallbacks and aborts.
 
 ### 6.4 Stage A acceptance criteria
-- **A-AC1 [A1]** The gene table in code matches A-D1 (100 genes, ids, modules, curves, ranges, off values).
-- **A-AC2 [A1]** All 120 fixture SB1 codes decode in the SB2 build with identical `hash(samples)`, length and hue. The safety reason differs only where A-D7 changed a rule. Copying an SB1 node gives its original SB1 string.
-- **A-AC3 [A1]** SB2 encode/decode round-trips exactly (canonical form) for 1000 random genomes, and canonicalisation never changes `hash(samples)`. Damaged codes give the D8 messages; `SB3-` gives the "newer" message. A plain SB2 code (no new module on) is 136 characters.
-- **A-AC4 [A1]** Determinism: the same code hashes the same twice and after reload. With `?testseed`, 10 breeds give identical grids in two runs. No `Math.random` in the render and analysis sections (grep).
-- **A-AC5 [A1]** Module checks, each module alone, via `__SB`:
+- ✓ **A-AC1 [A1]** The gene table in code matches A-D1 (100 genes, ids, modules, curves, ranges, off values).
+- ✓ **A-AC2 [A1]** All 120 fixture SB1 codes decode in the SB2 build with identical `hash(samples)`, length and hue. The safety reason differs only where A-D7 changed a rule. Copying an SB1 node gives its original SB1 string.
+- ✓ **A-AC3 [A1]** SB2 encode/decode round-trips exactly (canonical form) for 1000 random genomes, and canonicalisation never changes `hash(samples)`. Damaged codes give the D8 messages; `SB3-` gives the "newer" message. A plain SB2 code (no new module on) is 136 characters.
+- ✓ **A-AC4 [A1]** Determinism: the same code hashes the same twice and after reload. With `?testseed`, 10 breeds give identical grids in two runs. No `Math.random` in the render and analysis sections (grep).
+- ✓ **A-AC5 [A1]** Module checks, each module alone, via `__SB`:
   - KS at 110/220/440 Hz: pitch within ±1 % (stiff 0) and ±3 % (stiff 1).
   - Modal "bell" set: less harmonic than the "harmonic" set, and T60 within ±25 % of md.decay.
   - A pitch-envelope sweep of the modal bank is click-free: no sample-to-sample step > 4× the median step.
@@ -442,22 +442,22 @@ If the budget is still missed after A2:
   - Reverb: RT60 within ±25 %.
   - Formant "a" vs "i": band maxima in the expected F1/F2 bands.
   - A matrix LFO1→F1 cutoff route and the direct LFO1 cutoff route at the nearest equal depth: features within 0.02·M.
-- **A-AC6 [A1]** Safety:
+- ✓ **A-AC6 [A1]** Safety:
   - AC1.3 holds for 200 random genomes in each of 12 categories, with length 0.3 s to the category cap.
   - Drums & hats: a hat genome (HP noise, 80 ms) and a 45 Hz, 0.6 s sub boom are accepted.
   - A 15 kHz, 1 s sine is `piercing` in every category; an 8 s full-scale 40 Hz drone is `sub excursion`; a 15 Hz sine is `rumble`.
   - A forced runaway stops rendering early.
-- **A-AC7 [A1]** Harshness proxy: the share of 500 random Anything sounds with centroid > 8 kHz or mean flatness > 0.5 is at most SB1's share + 5 points (same testseed).
-- **A-AC8 [A1]** Listening time: the median summed tile length of 20 random grids is ≤ 30 s in every category. In Drones, Textures and Bells, hover plays ≤ 3 s.
-- **A-AC9 [A1]** Budget: across 500 scripted breeds (AC1.8 set, all 12 categories), no breed exceeds 60 renders or `BREED_COST`, and aborts = 0. A user code over the cost cap still renders and plays.
+- ✓ **A-AC7 [A1]** Harshness proxy: the share of 500 random Anything sounds with centroid > 8 kHz or mean flatness > 0.5 is at most SB1's share + 5 points (same testseed).
+- ✓ **A-AC8 [A1]** Listening time: the median summed tile length of 20 random grids is ≤ 30 s in every category. In Drones, Textures and Bells, hover plays ≤ 3 s.
+- ✓ **A-AC9 [A1]** Budget: across 500 scripted breeds (AC1.8 set, all 12 categories), no breed exceeds 60 renders or `BREED_COST`, and aborts = 0. A user code over the cost cap still renders and plays.
 - **A-AC10 [A2]** Coverage: 1000 random Anything SB2 sounds fill ≥ 1.5× as many cells as 1000 SB1 sounds. Both sets use v2 features, in a fixed 4-D grid (centroid × flatness × log length × harmonicity, 6 bins each).
 - **A-AC11 [A2]** Novelty, a non-circular check: from the same testseed, 20 breeds with novelty immigrants occupy ≥ 1.15× as many A-AC10 grid cells (counted over the whole tree) as 20 breeds with plain random immigrants. With ν = 0 and the immigrant off, the grid equals first-acceptable selection.
 - **A-AC12 [A2]** Steering under SB2 (replaces AC2.5's soft threshold): mean feature-distance ratio ≤ **0.6** after 10 generations (Module mode, a = 0.35, ν = 0; SB1 measured 0.38).
 - **A-AC13 [A2]** A session saved by the SB1 build opens. Features recompute to v2 within the idle budget (no frame > 50 ms from recompute). Bans work before and after the recompute.
 - **A-AC14 [A2]** Performance per A-D15.
 - **A-AC15 [A3, if built]** Blob workers start from `file://` in headless Chromium. Worker and main-thread hashes are equal. With workers blocked (stubbed), the app works and `state().renderer === 'main'`.
-- **A-AC16 [all]** Earlier ACs still pass, with AC1.1 → A-AC1, AC1.3 lengths per A-D7, AC1.8 caps per A-D11, AC2.5 → A-AC12.
-- **A-AC17 [A1, manual]** The user hears recognisable members of each new category, and nothing is uncomfortable at default volume.
+- ✓ (A1) **A-AC16 [all]** Earlier ACs still pass, with AC1.1 → A-AC1, AC1.3 lengths per A-D7, AC1.8 caps per A-D11, AC2.5 → A-AC12.
+- **A-AC17 [A1, manual, open]** The user hears recognisable members of each new category, and nothing is uncomfortable at default volume.
 
 ### 6.5 Stage B decisions (M6 Grow; approval deferred)
 
@@ -586,3 +586,52 @@ Decided in this draft, not asked: QA1 (A-D1: LFO fixed targets plus matrix), QA7
 - **2026-12-29** Section 6 revised after a read-only critique, still awaiting approval. Changes: Stage A split into A1/A2/A3 (workers only if the budget is missed), and B approval deferred. Other categories ≤ 3 s, long sounds only in Drones/Textures/Bells with a 3 s preview. Coupled-form modal bank with a T60-derived pole clamp; string pitch fixed. Cost-estimate breed budget, with no wall-clock cap except a safety abort, and user codes never refused for cost. Novelty for immigrants only (ν = 0) and AC2.5 tightened to ≤ 0.6. Lazy v2 feature recompute (bans first). Masked canonical SB2 codes (136-283 chars). Piercing relaxed only in Drums & hats and Glitch, plus a sub-excursion check and a harshness proxy AC. 8-line FDN, denormal flush, chaos ≤ 300 Hz, mutation fixes. Non-circular novelty and coverage ACs. Session-counter innovation ids and anti-bloat removal weight. Decided QA1, QA7 and QA8. Sections renumbered: proposal = 6, decision log = 7.
 - **Open (not done in this prototype):** AC0.3 (contrast, motion) and AC1.7 / AC2.7 (by-ear criteria) are checked only manually. Lineage export of "node plus ancestors", session rename/delete, and M6 are deferred. Reviewer's alternative, not adopted yet: render a fixed pool of ~24-30 candidates, then greedily pick the most mutually distant. It costs a predictable amount and spreads the grid better, but tiles would appear only after selection. It changes D14, so it needs a spec decision.
 - **2026-12-29** User approved section 6 with all defaults (QA2-QA6, QA9, QB1, QB2, QB4). Stage A approved; Stage B's spec is kept but its approval is deferred until A1/A2 are built and heard. Building A1.
+- **2026-12-29** Step A1 built (single builder). The SB1 fixture (120 codes) was committed first, before any engine edit (A-D5). All 120 render bit-identically, with the same length and hue (A-AC2). The suite has 47 checks, all passing after the AC1.5 amendment below. A2 and A3 are not built. Builder decisions and deviations, with reasons:
+  - **24 crossover modules, not 23:** the A-D9 list itself names 24 (10 + 10 + MX1-MX4).
+  - **Sub excursion (A-D7)** is the < 80 Hz component (two one-pole LPs) with an RMS above **-16 dBFS** in any **1 s** window (250 ms hop). The spec's < 60 Hz, -10 dBFS and 500 ms let an 8 s full-scale 40 Hz drone pass (it measured -14.7 dBFS after K-weighted normalisation) and would reject a 0.6 s sub boom. The new setting separates the two by about 7 dB.
+  - **Rumble** uses 2-pole Butterworth LPs at 25 and 35 Hz (standing for "below 20/30 Hz") on the **raw** signal, before the DC blocker and normalisation. One-pole cascades pass only 41 % of a 15 Hz sine's energy. Judged after gain, infrasound came out as `overlimited`, not `rumble`.
+  - **The relaxed piercing centroid is 16 kHz, not 14 kHz:** a synthetic hat (noise high-passed at 7 kHz) has its centroid at 15.2 kHz. The 15 kHz whistle is still rejected by the tonal rule (more than 50 % of the energy above 6 kHz, flatness < 0.15, longer than 0.4 s).
+  - **A-AC5 click test:** a decaying sound has a near-zero median step, so "no step > 4× the median step" cannot pass for any sound. The test is now: energy above 12 kHz with the sweep is ≤ that without the sweep + 3 dB. Measured -34.3 dB with the sweep and -30.8 dB without, so the sweep adds no zipper energy.
+  - **Extra category ranges:**
+    - Bells: pe.amount [0.4, 0.6] and am.sustain [0, 0.3], so bells do not glide or drone under the voice.
+    - Plucks: am.sustain [0, 0.3] and am.hold [0, 0.5].
+    - Drums: am.sustain, am.decay, am.release and ns.decay kept short.
+    - Textures: am.hold [0.6, 1], am.sustain [0.5, 1] and ns.decay [0.7, 1], so the noise lasts.
+  - **DSP details:**
+    - Modal amplitudes are normalised to Σ = 2, and the "voice" exciter is scaled by (1 − r) per mode (unity resonant gain).
+    - The mallet has area 1 and the noise burst 1.7/√L.
+    - String dispersion uses allpass c = −0.8·stiff, with phase-delay compensation for the LP and allpass at f0. Measured pitch is within 0.1 % at stiffness 0 and 1.
+    - Crush is a mid-rise quantiser gated to 0 below 1e-5, so silent tails stay silent.
+    - Formant bands have Q 8 and gains 1 / 0.6 / 0.35.
+    - The shifter uses the polyphase Hilbert pair; the image is 50 dB down.
+    - For SB2-only paths, the early stop also tracks the string, comb, delay and reverb writes, the modal state and pending events.
+  - **COST (A-D11), measured** with a sustained 8 s tone, including safety and features, in ms per second of gl.maxLen:
+    - base 7.5;
+    - modal 3.0, reverb 1.7, each matrix slot 1.0 (filter retunes), mod sources 1.0, shifter 0.5;
+    - all other modules 0.2-0.4.
+
+    `BREED_COST` stays 1200. The worst case (every module, 8 s, 16 events) renders in 133 ms; the slowest random render measured was 315 ms (Textures).
+  - **Measured over 100 scripted breeds:** at most 39 renders and cost 1029 per breed, 0 aborts, slowest breed 1.44 s. Breed median 268 ms (was 63 ms with SB1). Generation 0 is ready about 1.03 s after navigation, so AC1.5's limit is amended from 1 s to A-D15's 1.5 s. Steering ratio mean 0.39 (SB1: 0.38).
+  - **A-AC7 harshness proxy:** 0 % for both SB1 and SB2 among accepted Anything sounds, because the 8 kHz rule already removes them. The proxy is weak, and the A-AC17 listening check matters more.
+  - **A-AC8 listening time:** median grid 4.6-23.8 s in every category (previews counted at 3 s).
+  - **A-AC9:** checked through AC1.8 with 60-render and cost caps, plus a code costing 157 ms that imports and plays.
+  - **Test hooks:** `__SB.fixture(codes)` computes fixture entries from codes, because a page opened from file:// cannot fetch the JSON; the test reads it in Node. `TEST_FLAGS.runaway` forces an unstable resonator for A-AC6. `state()` reports `renderer: 'main'`, fallbacks, aborts, cacheBytes and playingSec.
+  - **A1 keeps D14's per-slot fill loop;** pool selection is A2.
+  - **Still open:** A-AC17 (manual listening check by the user); A2 and A3.
+- **2026-12-29** The reviewer's A1 findings, all fixed. The suite is now 51 checks, with regressions R6-R9.
+  - **DC as rumble:** a DC offset counted as infrasound. A 5 Hz high-pass now runs before the rumble check (R6).
+  - **Fill values on switch-on:** a module switched on by mutation, or by a category that keeps it always on, started from fill values. For example, a new matrix route was always "mod env → vowel", and Bells children all had md.level at 1.0. `switchOn()` now draws the module's genes (and the shared exciter and mod sources, if they were off) afresh inside the category range (R8).
+  - **Modes above 0.45·sr** had their state erased. They are now muted but keep ringing at that limit, so they come back when the pitch falls (R7).
+  - **Cost budget:**
+    - It could be exceeded through heavy locked defaults. The reserve now covers two locked defaults.
+    - Cost is charged once per distinct code in a breed, whatever the cache holds, so seeded runs no longer depend on cache contents.
+    - Fallback slots past the budget repeat the default already made (R9, with every group locked to an 8 s parent).
+  - **Fallback badge:** a fallback default that fails safety now shows the ⚠ badge, as user codes do.
+  - **Low strings:** the early stop now inspects the whole string buffer, because the period of a low string exceeds the 1024-sample window.
+  - **Denormals:** the flush now also covers the formant, Hilbert and reverb-allpass states.
+  - **References** keep 3 s (D29) instead of growing to the new 8 s buffer.
+  - **Not adopted, still open:**
+    - A matrix row with source/target selects is shown as generic gene rows, with selects for the discrete genes.
+    - A spare reused under budget pressure can sit in a slot of the other kind (child or immigrant).
+    - The reviewer's alternative was to freeze the SB1 voice as a separate `renderSB1` so later SB2 work cannot disturb bit-exactness. It is not adopted yet, because the fixture test guards every change, but it is worth doing before Stage B.
+

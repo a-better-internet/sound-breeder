@@ -1,5 +1,5 @@
-// Records SB1 codes and their render hashes from the SB1 build (A-D5). Run once, before any engine edit:
-//   NODE_PATH=$(npm root -g) node tests/make-sb1-fixture.js
+// Records SB1 codes and their render hashes from the SB1 build (A-D5). It was run once, at commit 9e84176,
+// before any engine edit; against the SB2 build it would record SB2 codes, so do not re-run it to "refresh" the fixture.
 const { chromium } = require('playwright');
 const fs = require('fs'), path = require('path');
 (async () => {
