@@ -240,7 +240,319 @@ The user approved every proposed default on 2026-12-29.
 
 Decided without the user (scope or engineering): 16-bit genes / 128-character codes (was Q2); crossing parents from different generations at once is deferred (was Q5); user-supplied codes always play, normalised and limited, never rejected (D9).
 
-## 6. Decision log
+## 6. Proposed: Stage A (SB2 synth) and Stage B (M6 Grow), awaiting approval
+
+Status: **draft, revised after one critique, not approved.** Nothing here is built. Sections 1-5 stay in force until the user approves; then each "supersedes" note takes effect. Stage A is built in three steps (A1, A2, A3), each passing its ACs before the next starts. Stage B is specified here, but it is approved separately, after A1 and A2 are built and heard (QB4).
+
+### 6.1 Goals
+1. Reach families the 43-gene synth cannot: bells, glass and metal (inharmonic partials), plucked and struck strings, rattles, bounces and ratchets (repeated events), vowels and talking tones, hi-hats and sub booms, lo-fi, ring and shifter tones, roomy tails, chaotic and glitchy movement, and long drones and textures.
+2. Keep every promise of sections 1-5: taste is the only skill, generations under 30 s (one listen through a grid stays ≤ 30 s, A-D16), breed-to-playable under 1 s, nothing lost, exact codes, safe levels.
+3. Every SB1 code stays bit-identical (same engine) in the SB2 build.
+4. Stage B (M6, brief done-when): "evolution can discover structures that the fixed synth cannot make".
+
+Honest limit: no synth covers "all sounds". Speech, recorded material, music and polyphony stay out of scope (6.2). The aim is to cover the main families of short synthetic and physical-model sound design.
+
+### 6.2 Scope and steps
+| Step | Contents | Runs on |
+|---|---|---|
+| **A1** | 100-gene genome and modules (6.3), SB2 code, SB1 fixture and mapping, safety v2, categories v2, cost-budgeted D14 loop | main thread |
+| **A2** | Features v2, pool-based grid selection, novelty search, recalibrated thresholds | main thread |
+| **A3** | Web Worker rendering, **only if** the A-D15 budget is missed after A2 | workers + fallback |
+| **B** | M6 Grow: lanes-and-chains SB3 genome, innovation-id crossover, structural mutation, limits (6.5); approved later | as A |
+
+Deferred: stereo, oversampling (ring, shifter and crush alias by design), wavetables, granular, sample playback, MIDI, sequences. In B: free graphs with feedback between modules, structural editing in the inspector, code compression.
+
+### 6.3 Stage A decisions
+
+**A-D1. Gene table SB2, 100 genes [A1] (supersedes D4).** Genes 0-42 are SB1's genes with the same ids, curves and ranges, in the same order (D4 table unchanged). Genes 43-99 are new. New curve `pz(b)`: 0 when g < 0.0625 (module bypassed, no CPU), else b·((g-0.0625)/0.9375)². "Off" is the value the SB1 mapping writes; `·` means silent while its module is off (written as 0.5).
+| # | module | genes: id curve range | off |
+|---|---|---|---|
+| 43 | GLOBAL | gl.maxLen disc[8] 1, 1.5, 2, 3, 4, 5, 6, 8 s (render and trim ceiling) | bin 3 (3 s) |
+| 44 | NOISE (ext.) | ns.type disc[4] white (SB1), pink, crackle (~40 seeded impulses/s, random sizes), dust (~800/s); ns.tone low-pass applies to all | white |
+| 45-47 | EXCITER | ex.type disc[4] impulse, mallet (raised cosine), noise burst, voice (the post-amp voice V feeds the resonators); ex.length exp 0.2..60 ms; ex.tone exp 300..18000 Hz (one-pole LP) | · |
+| 48-54 | MODAL | md.level pz 0..1; md.pitch exp 30..4000 Hz; md.set disc[8] ratio sets: harmonic, stiff string, free bar, plate, bell, glass, membrane, odd (tube); md.stretch bip ±0.3 (ratio_k^(1+x)); md.decay exp 0.02..8 s (T60 of mode 1); md.damp lin 0..1 (T60_k = decay·ratio_k^(-2·damp)); md.tilt lin -12..+6 dB/oct | md.level 0 |
+| 55-60 | STRING | ks.level pz 0..1; ks.pitch exp 30..2000 Hz; ks.decay exp 0.05..10 s (T60, sets loop gain); ks.damp exp 500..18000 Hz (loop one-pole LP); ks.pos lin 0.02..0.5 (pluck-position comb on the excitation); ks.stiff pow2 0..1 (loop allpass dispersion) | ks.level 0 |
+| 61-66 | REPEAT | rp.count disc[16] 1..16 events; rp.interval exp 15 ms..1 s; rp.accel bip ±1 (each next interval ×2^accel); rp.jitter pow2 0..0.5 of interval (seeded); rp.decay lin 0.2..1 (event k level = decay^k); rp.pitch bip ±12 st per event, cumulative | count 1 |
+| 67-70 | FILTER2 | f2.type disc[4] LP, BP, HP, notch (TPT SVF); f2.cutoff exp 40..18000 Hz; f2.reso exp Q 0.5..18; f2.mix pz 0..1 | f2.mix 0 |
+| 71-73 | FORMANT | fo.vowel lin 0..4 (a-e-i-o-u morph, 3 parallel band-passes, fixed Q); fo.size exp 0.6..1.6 (formant scale); fo.mix pz 0..1 | fo.mix 0 |
+| 74-75 | RING | rm.freq exp 1..5000 Hz (sine carrier; < 20 Hz is tremolo); rm.mix pz 0..1 | rm.mix 0 |
+| 76-77 | SHIFT | fs.shift bip ±2000 Hz (Hilbert pair of 2×4 allpasses, fixed coefficients); fs.mix pz 0..1 | fs.mix 0 |
+| 78-80 | CRUSH | bc.rate exp 300..48000 Hz (sample-and-hold); bc.bits lin 1..16 (step 2^(1-bits)); bc.mix pz 0..1 | bc.mix 0 |
+| 81-83 | REVERB | rv.decay exp 0.2..10 s (RT60); rv.damp exp 1000..18000 Hz; rv.mix pz 0..0.6. Two input allpasses (4.8, 7.1 ms, g 0.6) into an 8-line FDN, Hadamard matrix, prime delays 23-61 ms, mono in/out | rv.mix 0 |
+| 84-87 | MODSRC | me.attack exp 1 ms..2 s, me.decay exp 10 ms..4 s (mod envelope, retriggered by events); sr.rate exp 0.1..50 Hz (smooth random: seeded steps, cosine-interpolated); ch.rate exp 1..300 Hz (logistic map, r = 3.99, linearly interpolated) | · |
+| 88-99 | MATRIX | 4 slots mxN.src disc[8], mxN.dst disc[16], mxN.amt bip ±1; slot inactive when \|2g-1\| < 1/64 | amt 0.5 |
+
+Matrix sources: LFO1, LFO2, amp env, filter env, mod env, smooth random, chaos, event ramp (k/(count-1) at event k). LFOs, random and chaos are bipolar; envelopes and ramp are 0..1. Targets, with their span at |amt| = 1:
+- pitch (oscillators and modal bank, not the string) ±24 st; o2 interval ±12 st;
+- FM index (both) ±100 %; wave (both) ±1.5; noise level ±100 %;
+- F1 cutoff ±5 oct; F1 reso ±0.5 g; F2 cutoff ±5 oct; vowel ±2; drive ±18 dB;
+- ring freq ±3 oct; shift ±500 Hz; crush rate ±3 oct; comb freq ±2 oct; delay time ±20 %;
+- amp (tremolo or gate) 0-100 %.
+
+Modulation runs at the control rate (16 samples), as in SB1. **QA1 decided:** LFO1 and LFO2 keep their SB1 fixed targets (needed for the exact mapping), and the matrix adds 4 routes on top.
+
+**A-D2. Signal chain [A1] (supersedes the chain paragraph of D4).**
+1. Voice V = (osc1 + osc2 + noise·noiseEnv) → F1 → drive → × amp env × amp mod. This is SB1's path, unchanged, with the same order of float operations.
+2. Body: exciter E → modal bank M and string K; Y = V + md.level·M + ks.level·K. The resonators come after the amp envelope, so bells and strings ring past it.
+3. Shape: F2 → formant → ring → shift → crush, each crossfaded by its mix.
+4. Space: comb → delay → reverb → DC blocker → safety (A-D6).
+
+Every new stage, matrix route and repeater action is **skipped by a branch** when off; it is never added as 0. Early stop (D1) also requires the resonator, string and reverb energies below -70 dB. New randomness uses new `mulberry32` streams (seed XOR new constants); SB1's three streams are untouched. In the new modules' recursive states, values with |x| < 1e-20 are flushed to 0 once per control block. This is deterministic and avoids slow denormal arithmetic in long tails.
+
+**A-D3. Resonators [A1].**
+- **Modal bank:** 8 coupled-form (rotating-phasor) resonators: s ← r·R(ω)·s + x, with cos ω and sin ω from the 4096-point table, updated every control block. This form keeps amplitude and stability under pitch modulation (the modal bank is a matrix and pitch-envelope target). Modes above 0.45·sr are muted at that block. The pole radius comes from the mode's T60: r = 10^(-3/(SR·T60_k)). Its clamp follows the longest T60 (md.decay max 8 s): r ≤ 1 − 6.91/(SR·8) ≈ 0.99998.
+- **String:** Karplus-Strong with a fractional delay (linear interpolation), the loop one-pole LP and a 1-stage dispersion allpass. Loop gain g = 10^(-3·P/(SR·T60)) for period P, clamped ≤ 0.99998. The delay length is compensated for the LP and allpass phase delay at the fundamental, so tuning is accurate. **The string pitch is fixed for the whole sound:** it is not a target of pitch envelope, matrix, LFO or repeater pitch steps. Changing a ringing delay line clicks, and a smooth retune needs a second interpolating read that is out of scope.
+
+**A-D4. Repeater [A1].** Events at t₀ = 0, t_k = t_{k-1} + interval·2^(accel·(k-1))·(1 + jitter·u_k), stopped at gl.maxLen. Each event restarts the amp envelope from its current level (the attack ramps to decay^k), restarts the noise, filter, pitch and mod envelopes and the exciter, and adds rp.pitch·k to the pitch offset (not to the string). With count 1 the code takes SB1's path.
+
+**A-D5. SB1→SB2 mapping and compatibility [A1] (amends D8). QA8 decided.**
+- `decode` accepts `SB1-` and `SB2-`. SB1 maps to SB2 by copying genes 0-42 and writing the "off" column for 43-99 (constant `SB1_FILL`).
+- The render loop bound is gl.maxLen in samples: 144 000 for SB1, as before. The per-sample `ay < 1e6` runaway check stays as it is.
+- **Fixture first:** before any engine edit, the builder records 120 SB1 codes and their `hash(samples)` from the current build in `tests/fixtures/sb1.json`. It covers 100 random codes over all categories, the default genome, all-zero, all-one and 17 boundary cases. The fixture is committed in its own commit; the SB2 build must reproduce every hash and length.
+- A node keeps the code it was created with: SB1 nodes stay SB1 strings (tile, tree, copy and export show SB1). Their children are SB2. *Reason:* a shared code keeps working when copied again.
+
+**A-D6. SB2 code [A1] (amends D8; QA9).** `SB2-<base64url>`. Payload:
+- `[100]` gene count, then a 2-byte active-module mask over the 15 optional modules (EXCITER, MODAL, STRING, REPEAT, FILTER2, FORMANT, RING, SHIFT, CRUSH, REVERB, MODSRC, MX1-MX4);
+- genes 0-44 always, as uint16 BE;
+- then the genes of each masked module in table order;
+- seed uint32 BE and Fletcher-16.
+
+A module's bit is set when its enabler is on. EXCITER is set when MODAL or STRING is; MODSRC when an active slot uses one of its sources. Unmasked modules decode to `SB1_FILL` values. Encoding is **canonical**: the genes of switched-off modules are reset to their fill values. The sound is exactly the same, but switching a module off forgets its settings. A plain SB2 sound (no new module on) is 136 characters (99 bytes); with modal + exciter on, ~165; at most 283.
+
+The D8 messages stay, plus: an `SB3`+ code in an A build gives "Made by a newer Sound Breeder (SB3)". Future rule: never reorder or reinterpret a shipped gene; new genes need a new prefix and an off value.
+
+**A-D7. Safety v2 [A1] (supersedes D9 steps 6-7; normalisation to -18 dB and the -1 dBFS limiter unchanged).**
+- **Length:** ceiling = the genome's gl.maxLen (≤ 8 s), floor 0.3 s, trimmed and faded as D9 step 6. The `MAX_LEN` buffer becomes 384 000 samples.
+- **`piercing`:**
+  - Every category except Drums & hats and Glitch keeps D9's centroid > 8 kHz rule.
+  - In Drums & hats and Glitch: reject if the centroid is > 14 kHz, or if more than 50 % of the energy is above 6 kHz with spectral flatness < 0.15 (tonal) and the sound lasts > 0.4 s above -40 dB.
+  - The category is that of the breed. User codes are never rejected (D9), so they only get a ⚠ badge.
+- **`rumble`** (all categories): reject if more than 50 % of the energy is below 20 Hz, or more than 80 % is below 30 Hz.
+- **New `sub excursion`:** reject if, after normalisation and limiting, the < 60 Hz component (two one-pole LPs) has an RMS above -10 dBFS over any 500 ms window. Short sub booms pass; long full-scale sub drones do not.
+- **Unchanged:** non-finite and peak > 1000 (`invalid`), silence and constant DC, `overlimited` (25 %), `click`.
+
+**A-D8. Sparse random genomes and mutation [A1] (amends D7, D17).**
+- **Enablers** are md.level, ks.level, rp.count, f2.mix, fo.mix, rm.mix, fs.mix, bc.mix, rv.mix and the 4 mx.amt.
+- **Random genomes** (gen 0, immigrants, New random) set each enabler to off with probability `P_OFF = 0.65` (a category may change it). Otherwise they draw uniformly in range above the dead zone.
+- **Mutation:** a jump on an off enabler lands in [0.0625, 0.4], so a module switches on gently. A jump on an on enabler turns it off with probability 0.5. D17's forced nudge picks only audible genes, never genes of a switched-off module.
+
+*Reason:* 100 uniform genes would switch most modules on at once and give mush.
+
+**A-D9. Modules, locks and hue [A1] (supersedes D5; amends D6).**
+- **Crossover modules (23):** SB1's 10, plus GLOBAL, EXCITER, MODAL, STRING, REPEAT, FILTER2, FORMANT, COLOUR (ring, shift, crush), REVERB, MODSRC and MX1-MX4. ns.type belongs to NOISE.
+- **Lock groups (15):** SB1's 11 (gl.maxLen joins ENVELOPE, reverb joins SPACE, MODSRC and the matrix join MOVEMENT), plus BODY (exciter, modal, string), REPEAT, FILTER 2 (F2, formant) and COLOUR.
+- **Hue:** D6's formula + md.level·50 + ks.level·30 + bc.mix·70. The added terms are 0 for SB1 codes, so their hue is unchanged.
+
+**A-D10. Categories v2 [A1] (amends the D7 table).**
+- **Baseline additions:** gl.maxLen [0, 0.49] (≤ 3 s), md.decay [0, 0.85], ks.decay [0, 0.85], rv.decay [0, 0.8], bc.bits [0.2, 1].
+- **Long sounds:** only Drones, Textures and Bells & metal may reach 8 s (QA2).
+- **Terms:** "on" = the enabler's range starts at 0.3 (always on, also in children). "off" = range [0, 0]. "P_OFF x" replaces 0.65 for that enabler alone.
+
+| Category | New-gene overrides (old D7 overrides kept) |
+|---|---|
+| Impacts | md.level P_OFF 0.4 and ks.level P_OFF 0.4 (each); rp.count [0, 0.18] (≤ 3 events); rv.mix [0, 0.5] |
+| Drones | gl.maxLen [0.5, 1] (4-8 s); rp.count off; rv.mix and f2.mix P_OFF 0.3; md.decay [0.6, 1]; sr.rate [0, 0.5] |
+| UI blips | gl.maxLen [0, 0.25] (≤ 2 s); rp.count [0, 0.31] (≤ 5); rv.mix [0, 0.3]; md.decay [0, 0.5] |
+| Whooshes | gl.maxLen [0.25, 0.49]; rp.count off; f2.mix on; fo.mix P_OFF 0.5; fs.mix P_OFF 0.5 |
+| Alarms | gl.maxLen [0.25, 0.49]; rp.count [0, 0.5]; rm.mix P_OFF 0.5 |
+| Creatures | fo.mix on; mx1.amt on with mx1.src [0.625, 0.874] (random, chaos); ch.rate [0, 0.7] |
+| **Bells & metal** (new) | md.level on [0.5, 1]; md.set [0.25, 0.74] (bar, plate, bell, glass); ex.type [0, 0.49] (impulse, mallet); md.decay [0.4, 0.95]; o1.level, o2.level [0, 0.3]; ns.level [0, 0.2]; gl.maxLen [0.37, 0.87] (2-6 s) |
+| **Plucks & strings** (new) | ks.level on [0.5, 1]; ex.type [0, 0.74]; ks.decay [0.3, 0.85]; o1.level, o2.level [0, 0.3]; gl.maxLen [0.25, 0.49] |
+| **Drums & hats** (new) | ns.level [0.3, 1]; am.attack [0, 0.15]; am.hold [0, 0.35]; gl.maxLen [0, 0.37]; o1.pitch [0, 0.45]; pe.amount [0.5, 0.85]; md.level P_OFF 0.5; rp.count [0, 0.12]; relaxed piercing (A-D7) |
+| **Glitch** (new) | bc.mix on; rp.count [0.3, 1]; mx1.amt and mx2.amt on with src [0.625, 1] (random, chaos, ramp); rm.mix, fs.mix P_OFF 0.4; gl.maxLen [0, 0.49]; relaxed piercing |
+| **Textures** (new) | ns.type [0.5, 1] (crackle, dust); ns.level [0.4, 1]; gl.maxLen [0.5, 1]; rv.mix on; am.attack [0.3, 1]; mx1.amt on with mx1.src [0.625, 0.749] (smooth random) |
+| Anything | baseline only |
+
+**A-D11. Cost-budgeted breeding [A1] (amends D14).**
+- The builder measures each module's render cost (µs per 1000 samples, including safety with up to 6 limiter passes and features) and hard-codes it as `COST[module]`. A candidate's estimated cost is Σ COST over its active modules × gl.maxLen, computed from the genome alone.
+- A breed stops making new candidates when 60 renders, or `BREED_COST` (estimated cost equal to 1.2 s on one thread), would be exceeded. The remaining slots take the D14 fallbacks.
+- There is **no wall-clock cap** inside a breed, so `?testseed` runs repeat exactly. A 6 s wall-clock **safety abort** exists only for runaway cases; it counts as a fallback in `lastBreed.aborts`.
+- User-supplied codes are never refused for cost (D9). They render even if slow, with a "rendering…" state.
+
+**A-D12. Features v2 [A2] (supersedes D12).** 35 numbers:
+- 14 envelope slices over 0..8000 ms: D12's bounds plus 4000, 5500 and 8000 ms;
+- 12 spectral bands as in D12;
+- D12's 5 scalars, plus 4 new ones at weight 0.5:
+  - onset rate: spectral-flux peaks per second / 20, clipped to 1;
+  - harmonicity: the highest normalised autocorrelation peak at 60-2000 Hz lag, computed by FFT (IFFT of the power spectrum) on the 3 loudest 1024-point frames, not on the whole buffer;
+  - modulation depth: envelope energy at 4-40 Hz over total;
+  - spectral spread: octaves / 6.
+
+`FEATURE_MEDIAN`, TILE_MIN_DIST and BAN_RADIUS are recalibrated as in D12 and logged. Nodes store `featVer: 2`. Older nodes are recomputed lazily: banned nodes first, then favourites, then the newest, at most 4 nodes per idle tick and within 8 ms. The novelty archive and similarity use v2 nodes only. Until a banned node is recomputed, the breed recomputes it on demand.
+
+**A-D13. Pool-based grid selection [A2] (supersedes D14's per-slot loop; settles the reviewer's open alternative).**
+1. In index order, the breeding RNG makes 2 × nChildren child candidates (≤ 16), plus 6 immigrant candidates if the immigrant toggle is on, within the A-D11 budget.
+2. Render them all; results are kept by candidate index, so render order never changes the outcome.
+3. Drop unsafe candidates and those within BAN_RADIUS of a ban.
+4. Fill slots in order:
+   - Plain child slots take the first candidate ≥ TILE_MIN_DIST from the tiles placed so far.
+   - Novelty slots take the most novel such candidate (A-D14).
+   - If nothing qualifies, take the safe candidate with the best minimum distance.
+   - If none is safe, run one top-up batch for the unfilled slots (within the budget), then the D14 fallbacks.
+5. Tiles show placeholders until the batch lands (QA6). On the main thread, the engine yields to the browser between candidates only, never inside a render.
+
+**A-D14. Novelty search [A2] (amends D13).**
+- **Archive:** v2 features of the session's accepted nodes (newest 3000 plus all favourites), kept in memory.
+- **novelty(f):** mean distance to the k = 8 nearest of archive ∪ tiles already placed in this grid.
+- **Immigrant:** chosen from its 6 candidates as the safe, ban-clear one with the highest novelty. Locks still apply (D18).
+- **Children:** a "Novelty" setting ν ∈ [0, 1], **default 0**: by default, novelty only chooses the immigrant (QA5). It has a slider in the right panel, and `V` cycles 0 / 0.25 / 0.5. round(ν·nChildren) child slots take the most novel acceptable child.
+- **Autopilot** ignores ν.
+
+*Reason:* novelty search pushes immigrants into regions the tree has not visited, without weakening steering.
+
+**A-D15. Performance budget and plan.** Budgets in headless Chromium on the test machine, each **including** safety (≤ 6 limiter passes) and features:
+- a typical render (≤ 3 s, ≤ 4 modules on) ≤ 40 ms;
+- the worst case (8 s, every module on, 16 events) ≤ 300 ms;
+- breed-to-grid median < 1 s and p95 < 2 s;
+- generation 0 < 1.5 s.
+
+Plan:
+- bypass off modules; stop early on all tails; keep the control rate at 16;
+- mute modes above Nyquist; compute features over at most 8 s with hop 512.
+
+If the budget is still missed after A2:
+- first shrink the child pool from 2× to 1.5× the child slots;
+- then build A3 (A-D16b).
+
+**A-D16. Listening time [A1] (amends D21).** Per-category caps keep a grid's total length ≤ 30 s (9 × ≤ 3 s) everywhere except Drones, Textures and Bells & metal. In those three, hover and number-key audition play a 3 s preview with a 20 ms fade. The play button, `R` and export use the full sound. A tile longer than 3 s shows its full length and a "preview" label.
+
+**A-D16b. Web Workers [A3, only if needed] (QA7 decided).**
+- Sections 1-5 move into their own `<script id="engine">`. Its text starts a pool of blob-URL workers (min(4, hardwareConcurrency − 1), at least 1). This keeps one file and the section order.
+- A worker returns {samples (transferred), len, reason, features}.
+- If workers cannot start, rendering falls back silently to the main thread (A-D13 step 5). `__SB.state().renderer` reports `workers` or `main`.
+
+**A-D17. Memory, UI and test hooks [A1-A2] (amend D22, D24, D27, D30).**
+- **Memory:** the render cache is limited by bytes (64 MB), not entries; an 8 s sound is 1.5 MB.
+- **Inspector:** modules are collapsible groups, collapsed with an "off" badge when bypassed. The matrix is 4 rows of source select · target select · amount slider. The Novelty slider and all new controls are reachable with Tab, show their shortcut in the tooltip, and are listed in the `?` help overlay (`V`).
+- **`__SB`** adds `novelty(code)`, `cost(code)` and `fixture()`, and `state()` reports renderer, fallbacks and aborts.
+
+### 6.4 Stage A acceptance criteria
+- **A-AC1 [A1]** The gene table in code matches A-D1 (100 genes, ids, modules, curves, ranges, off values).
+- **A-AC2 [A1]** All 120 fixture SB1 codes decode in the SB2 build with identical `hash(samples)`, length and hue. The safety reason differs only where A-D7 changed a rule. Copying an SB1 node gives its original SB1 string.
+- **A-AC3 [A1]** SB2 encode/decode round-trips exactly (canonical form) for 1000 random genomes, and canonicalisation never changes `hash(samples)`. Damaged codes give the D8 messages; `SB3-` gives the "newer" message. A plain SB2 code (no new module on) is 136 characters.
+- **A-AC4 [A1]** Determinism: the same code hashes the same twice and after reload. With `?testseed`, 10 breeds give identical grids in two runs. No `Math.random` in the render and analysis sections (grep).
+- **A-AC5 [A1]** Module checks, each module alone, via `__SB`:
+  - KS at 110/220/440 Hz: pitch within ±1 % (stiff 0) and ±3 % (stiff 1).
+  - Modal "bell" set: less harmonic than the "harmonic" set, and T60 within ±25 % of md.decay.
+  - A pitch-envelope sweep of the modal bank is click-free: no sample-to-sample step > 4× the median step.
+  - Repeater count n, jitter 0: n onsets, intervals per A-D4 ±3 ms.
+  - Ring 440 × 100 Hz: peaks at 340/540 Hz.
+  - Shift +100 Hz on a 440 Hz tone: peak at 540 Hz, image ≥ 30 dB down.
+  - Crush bits 1: two levels.
+  - Reverb: RT60 within ±25 %.
+  - Formant "a" vs "i": band maxima in the expected F1/F2 bands.
+  - A matrix LFO1→F1 cutoff route and the direct LFO1 cutoff route at the nearest equal depth: features within 0.02·M.
+- **A-AC6 [A1]** Safety:
+  - AC1.3 holds for 200 random genomes in each of 12 categories, with length 0.3 s to the category cap.
+  - Drums & hats: a hat genome (HP noise, 80 ms) and a 45 Hz, 0.6 s sub boom are accepted.
+  - A 15 kHz, 1 s sine is `piercing` in every category; an 8 s full-scale 40 Hz drone is `sub excursion`; a 15 Hz sine is `rumble`.
+  - A forced runaway stops rendering early.
+- **A-AC7 [A1]** Harshness proxy: the share of 500 random Anything sounds with centroid > 8 kHz or mean flatness > 0.5 is at most SB1's share + 5 points (same testseed).
+- **A-AC8 [A1]** Listening time: the median summed tile length of 20 random grids is ≤ 30 s in every category. In Drones, Textures and Bells, hover plays ≤ 3 s.
+- **A-AC9 [A1]** Budget: across 500 scripted breeds (AC1.8 set, all 12 categories), no breed exceeds 60 renders or `BREED_COST`, and aborts = 0. A user code over the cost cap still renders and plays.
+- **A-AC10 [A2]** Coverage: 1000 random Anything SB2 sounds fill ≥ 1.5× as many cells as 1000 SB1 sounds. Both sets use v2 features, in a fixed 4-D grid (centroid × flatness × log length × harmonicity, 6 bins each).
+- **A-AC11 [A2]** Novelty, a non-circular check: from the same testseed, 20 breeds with novelty immigrants occupy ≥ 1.15× as many A-AC10 grid cells (counted over the whole tree) as 20 breeds with plain random immigrants. With ν = 0 and the immigrant off, the grid equals first-acceptable selection.
+- **A-AC12 [A2]** Steering under SB2 (replaces AC2.5's soft threshold): mean feature-distance ratio ≤ **0.6** after 10 generations (Module mode, a = 0.35, ν = 0; SB1 measured 0.38).
+- **A-AC13 [A2]** A session saved by the SB1 build opens. Features recompute to v2 within the idle budget (no frame > 50 ms from recompute). Bans work before and after the recompute.
+- **A-AC14 [A2]** Performance per A-D15.
+- **A-AC15 [A3, if built]** Blob workers start from `file://` in headless Chromium. Worker and main-thread hashes are equal. With workers blocked (stubbed), the app works and `state().renderer === 'main'`.
+- **A-AC16 [all]** Earlier ACs still pass, with AC1.1 → A-AC1, AC1.3 lengths per A-D7, AC1.8 caps per A-D11, AC2.5 → A-AC12.
+- **A-AC17 [A1, manual]** The user hears recognisable members of each new category, and nothing is uncomfortable at default volume.
+
+### 6.5 Stage B decisions (M6 Grow; approval deferred)
+
+**B-D1. Representation: core + lanes + mods (not a free graph).** An SB3 genome has:
+- a fixed **core**: root pitch, amp env (5), pitch env (3), repeater (6), gl.maxLen and seed. Locks, categories and features rely on one pitch, envelope and event pattern.
+- **1-4 lanes**: each lane is 1-2 sources followed by an ordered chain of 0-6 processors. A lane has a level and a combine mode: sum, ring (× lane 1), or FM (its audio phase-modulates lane 1's first OSC, with an index gene).
+- a **master chain** of 0-4 processors.
+- **0-4 mod sources** and **0-8 mod connections** {source, target instance, target gene, amount}.
+
+Each module instance has a 32-bit **innovation id**: the high 16 bits are a random session tag, drawn when the session is created; the low 16 bits are a session counter, persisted. Ids are unique within a session; across sessions they collide only if the tags collide, and a type check catches it. Copies inherit the id. *Reason:* lanes and chains cover series, parallel and cross-modulated structures in a fixed render order, without loop detection or routing UI.
+
+**B-D2. Module library (append-only; a shipped type's gene list is frozen).** Genes reuse A-D1 curves and ranges. Source pitch becomes `tune`, bip ±48 st relative to the root. The STRING tune stays fixed per sound (A-D3).
+| type | role | genes |
+|---|---|---|
+| 1 OSC · 2 NOISE · 3 MODAL · 4 STRING | source | as A-D1 (with exciter genes inside MODAL/STRING) plus level |
+| 5 FILTER | proc | type disc[4], cutoff, reso, envAmt, mix |
+| 6 FORMANT · 7 DRIVE · 8 RING · 9 SHIFT · 10 CRUSH · 11 COMB · 12 DELAY | proc | their A-D1 / D4 genes, each with a mix |
+| 13 REVERB | master only, ≤ 1 | decay, damp, mix |
+| 14 VCA | proc | attack, decay, sustain, release |
+| 15 LFO · 16 MODENV · 17 RAND · 18 CHAOS | mod source | rate, shape / attack, decay / rate / rate |
+Unknown type ids fail with "Made by a newer Sound Breeder (module N)".
+
+**B-D3. SB3 code and conversion.**
+- **Layout:** `SB3-<base64url>`: library version, core genes, seed, lanes, master, mod sources, connections. Each module is written as type (1 byte) · id (4) · gene count (1) · uint16 genes. CRC-32 at the end. Typical length 250-450 characters, at most ~900.
+- **Old codes:** SB1 and SB2 decode and render with the SB2 renderer, bit-exact.
+- **Conversion:** `sb2ToSb3()` converts an SB2 parent only when it is bred with Grow on. Carried-over parents keep their SB2 codes.
+- **Target: exact conversion.** The SB3 renderer gives the canonical SB2-shaped structure the same per-sample operation order, so toggling Grow does not move children away from their parents. If exactness proves infeasible, conversion must stay within 0.02·M (¼ of TILE_MIN_DIST) for 200 SB2 fixtures; this is decided at B approval.
+
+**B-D4. Crossover (supersedes D16 for SB3).**
+- **Alignment:** module instances of all parents are aligned by innovation id and type (same id, different type = disjoint).
+- **Skeleton:** the child takes the primary parent's lanes, order and connections (D15).
+- **Matched instances** mix by mode: Uniform per gene, Module per instance, Blend interpolated.
+- **Grafting:** disjoint modules of other parents are grafted with p = 0.2·(their weight / total), into the lane with the most shared ids at the same relative position, if limits allow.
+
+*Reason:* NEAT-style historical markings let different structures cross without guessing homology. The primary skeleton keeps children coherent.
+
+**B-D5. Structural mutation.** Per child, with p_s = 0.05 + 0.25·a, apply one operator (two when a > 0.7). Weights, for n modules:
+| operator | weight |
+|---|---|
+| add processor | 3, and 0 at the limit |
+| remove processor | 3 + max(0, n − 12) (anti-bloat) |
+| duplicate module (new id, nudged) | 2 |
+| swap adjacent processors | 2 |
+| replace type | 1 |
+| add/remove lane | 1 |
+| add/remove/reroute mod connection | 3 |
+| change combine mode | 1 |
+New modules start gentle: mix 0.15-0.4, genes inside the category ranges. D17 gene mutation then runs on every instance.
+
+**B-D6. Limits and cost.**
+- **Limits:** ≤ 4 lanes, ≤ 2 sources per lane, ≤ 6 processors per lane, ≤ 4 master processors, ≤ 20 modules, ≤ 2 resonators, ≤ 1 reverb, ≤ 4 mod sources, ≤ 8 connections. An operator that would break a limit is skipped.
+- **Cost:** machine-made candidates whose A-D11 cost estimate exceeds the 300 ms worst case are discarded before rendering. User-supplied SB3 codes are never refused; they render slowly if they must.
+- **Rendering:** per module in 16-sample blocks, in a fixed order. Each instance's random streams are seeded from seed XOR hash(id), so adding a module never shifts the others' noise.
+
+**B-D7. The rest with variable structure.**
+- **Audio-based features:** features, bans, similarity, novelty and Autopilot are audio-based and unchanged.
+- **Locks:** core groups as before. Type locks copy matched instances' genes from the primary. A new "Structure" lock disables B-D5.
+- **Categories:** core ranges, per-type gene ranges, and structure priors (allowed types, starting structure).
+- **Inspector:** a read-only structure strip (lanes as rows of module chips), with gene sliders per instance.
+- **Tree:** the tooltip shows module count; a "+" / "−" marker shows a structure change from the primary parent.
+- **Grow** setting: off by default, `G`, listed in the help overlay. When off, children stay SB2.
+
+### 6.6 Stage B acceptance criteria
+- **B-AC1** A-AC2 and A-AC3 still pass in the B build.
+- **B-AC2** SB3 round-trips exactly for 1000 random structures. Damaged codes and unknown module types give clear messages. Innovation ids are unique within a session over 10 000 creations.
+- **B-AC3** Fuzz: 5000 structural operators never exceed B-D6 limits or the cost cap, and every loop is capped. 500 random max-size genomes meet the AC1.3 invariants. A user code over the cap still renders.
+- **B-AC4** Crossover with mutation off: every module id comes from a parent; the skeleton equals the primary's; matched instances obey the mode (as AC2.2).
+- **B-AC5** Done-when (brief M6): of 2000 Grow sounds (50 scripted generations plus random Grow genomes), ≥ 3 % fall in A-AC10 grid cells that 10 000 random SB2 sounds never reach.
+- **B-AC6** Conversion per B-D3: exact hashes, or within 0.02·M for 200 fixtures. Toggling Grow does not raise the mean child-to-parent distance by more than 5 %.
+- **B-AC7** Locks: with Structure locked, children keep the primary's ids and order; type locks hold.
+- **B-AC8** A-D15 budgets hold with Grow at maximum limits. B-AC9 (manual): Grow finds sounds the user judges new, without more harsh tiles than Stage A.
+
+### 6.7 Risks
+- **SB1 bit-exactness is fragile:** a refactor of the SB1 inner loop changes float order. Mitigation: fixture committed first; new code only in bypass branches; A-AC2 runs on every change.
+- **A bigger space steers slower:** mitigated by sparse enablers, priors, ν = 0 for children, and the hard A-AC12 threshold.
+- **CPU at long lengths:** mitigated by cost budget, length caps per category, preview audition, and A3 if needed. Blob workers may be blocked on `file://` in some browsers, hence the fallback.
+- **Novelty favours noise and extremes:** it only picks among safe in-category immigrants by default.
+- **Canonical codes forget the settings of switched-off modules:** accepted for shorter codes (QA9); the sound never changes.
+- **Cross-engine drift grows** with more `tan`, `exp` and `cos` calls: still "near-identical" (D2).
+- **Stage B:** bloat, opaque structures, code length. Mitigated by limits, anti-bloat weights, structure strip, opt-in Grow and later approval.
+- **File size** grows to roughly 3 500 lines; one builder. Splitting needs user approval (CLAUDE.md).
+
+### 6.8 Open questions for the user (each with a proposed default)
+Decided in this draft, not asked: QA1 (A-D1: LFO fixed targets plus matrix), QA7 (A-D16b: workers only if needed, with fallback), QA8 (A-D5: SB1 nodes keep SB1 codes).
+- **QA2. Long sounds** only in Drones, Textures and Bells & metal (up to 8 s, previewed at 3 s); every other category ≤ 3 s? *Default: yes.*
+- **QA3. Relaxed high-frequency rule** (hi-hats, metallic ticks) only in Drums & hats and Glitch; Anything and the rest keep the 8 kHz rule? *Default: yes.*
+- **QA4. Five new categories** (Bells & metal, Plucks & strings, Drums & hats, Glitch, Textures; 12 in all)? *Default: add all.*
+- **QA5. Novelty for immigrants only**, with children's novelty available but at 0 by default? *Default: yes.*
+- **QA6. Pool selection:** tiles appear together after one batch, instead of one by one? *Default: yes.*
+- **QA9. Code length:** 16-bit genes, with a module mask so only active modules are written (exact; 136 characters with no new module, ~165 with two, 283 max). The cost: switching a module off forgets its settings. *Default: yes.*
+- **QB1. Structure form:** lanes and chains, not a free graph? *Default: yes.*
+- **QB2. Grow** opt-in per session, off by default? *Default: yes.*
+- **QB4. Stage B approval** later, after A1 and A2 are built and heard? *Default: yes.*
+
+## 7. Decision log
 - **2026-12-29** Spec drafted from `docs/BRIEF.md`: scope M1-M5 (Autopilot simplified to feature distance), M6 deferred; decisions D1-D30 proposed. `FEATURE_MEDIAN` to be calibrated and recorded here by the M1 builder.
 - **2026-12-29** Critique pass folded in: hard render budgets and capped loops (D14, D17, AC1.8); no tile-distance check against carried-over parents; user codes never rejected (D9); determinism reworded to same-engine bit-exact (D2); compressor removed from live output (D10); autopilot undo via `undoTo` (D20); safer Anything baseline and 8 kHz piercing limit (D7, D9); early render stop (D1); lock > category precedence; scope trimmed (session rename/delete, ancestor-only export); AC1.5, AC2.5, AC3.4 and AC4.3 made testable. Q2 and Q5 decided without the user; Q7 added.
 - **2026-12-29** User approved the spec with all defaults (Q1 own JS synth, Q3 rows by depth, Q4 categories constrain children, Q6 trim, Q7 Impacts on first launch). Building M1-M5 with a single builder.
@@ -270,4 +582,6 @@ Decided without the user (scope or engineering): 16-bit genes / 128-character co
   - Primary-button hover is `#6a4bc7`, because white on `#9479e6` is only 3.4:1. Tree row labels are `#8f89ad`.
   - Tests tightened (AC1.5 in-page 1 s, AC3.1, AC4.1 incl. fallbacks, AC4.3 markers, AC4.7 locks and roles, AC5.4 parent identity), plus regressions R1-R5. 39/39 pass, including the full 500-breed AC1.8 run.
   - **D30 deviation:** `window.__SB` also exposes `engine` and `ui` helpers that mutate state. Playwright needs them to drive the criteria. They are test hooks, not a user API.
+- **2026-12-29** Section 6 (then numbered 7) drafted (not approved): Stage A (SB2 100-gene fixed synth, bit-exact SB1 mapping, relaxed safety, features v2, novelty search, pool selection, workers, 5 new categories) and Stage B (M6 Grow: lanes-and-chains SB3 genome, innovation-id crossover, structural mutation, limits). Awaiting critique by a non-editing agent and user approval of QA1-QA9, QB1-QB4.
+- **2026-12-29** Section 6 revised after a read-only critique, still awaiting approval. Changes: Stage A split into A1/A2/A3 (workers only if the budget is missed), and B approval deferred. Other categories ≤ 3 s, long sounds only in Drones/Textures/Bells with a 3 s preview. Coupled-form modal bank with a T60-derived pole clamp; string pitch fixed. Cost-estimate breed budget, with no wall-clock cap except a safety abort, and user codes never refused for cost. Novelty for immigrants only (ν = 0) and AC2.5 tightened to ≤ 0.6. Lazy v2 feature recompute (bans first). Masked canonical SB2 codes (136-283 chars). Piercing relaxed only in Drums & hats and Glitch, plus a sub-excursion check and a harshness proxy AC. 8-line FDN, denormal flush, chaos ≤ 300 Hz, mutation fixes. Non-circular novelty and coverage ACs. Session-counter innovation ids and anti-bloat removal weight. Decided QA1, QA7 and QA8. Sections renumbered: proposal = 6, decision log = 7.
 - **Open (not done in this prototype):** AC0.3 (contrast, motion) and AC1.7 / AC2.7 (by-ear criteria) are checked only manually. Lineage export of "node plus ancestors", session rename/delete, and M6 are deferred. Reviewer's alternative, not adopted yet: render a fixed pool of ~24-30 candidates, then greedily pick the most mutually distant. It costs a predictable amount and spreads the grid better, but tiles would appear only after selection. It changes D14, so it needs a spec decision.
