@@ -123,6 +123,12 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 .gmod summary .off{color:var(--muted);font-weight:400;border:1px solid var(--border);border-radius:6px;padding:0 6px;margin-left:8px;font-size:11px}
 .grow select + output{visibility:hidden}
 .grow select{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:6px;font:inherit;padding:2px 4px}
+.b-long{color:var(--text);font-size:11px;border:1px solid var(--accent);border-radius:6px;padding:0 4px}
+.lplayer{display:flex;flex-direction:column;gap:6px;background:var(--raised);border:1px solid var(--border);border-radius:6px;padding:8px}
+.lplayer .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.lplayer input[type=range]{flex:1;min-width:100px}
+.lplayer .lp-time{font:12px var(--mono);color:var(--muted);min-width:88px}
+.lplayer:focus-within{outline:2px solid var(--accent-h);outline-offset:1px}
 .b-prev{color:var(--muted);font-size:11px;border:1px solid var(--border);border-radius:6px;padding:0 4px}
 .grow{display:grid;grid-template-columns:96px 1fr 84px;gap:8px;align-items:center;font-size:12px}
 .grow label{font-family:var(--mono);color:var(--muted)}
@@ -193,7 +199,8 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
         <button id="bWav" class="btn small" title="Download the focused tile as WAV">Export WAV</button>
         <button id="bFavZip" class="btn small" title="Download all favourites as a ZIP of WAVs">Favourites ZIP</button>
       </div>
-      <input id="codeIn" class="codebox" type="text" placeholder="Paste an SB2- or SB1- code" aria-label="Paste genome code" spellcheck="false">
+      <div id="panelLong" hidden></div>
+      <input id="codeIn" class="codebox" type="text" placeholder="Paste an SB3-, SB2- or SB1- code" aria-label="Paste genome code" spellcheck="false">
       <div class="btnrow"><button id="bLoadCode" class="btn small">Load code</button></div>
       <div id="codeErr" class="err" role="alert"></div>
       <div class="btnrow">
@@ -238,6 +245,7 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
   <div class="drawer-head">
     <div class="row"><strong>Inspector</strong><span id="insSrc" class="hint"></span><button id="bInsClose" class="btn small" title="Close (Esc)">Close</button></div>
     <canvas id="insWave"></canvas>
+    <div id="insLong" hidden></div>
     <div class="btnrow">
       <button id="bInsPlay" class="btn small" title="Play draft (R)">Play draft</button>
       <button id="bInsKeep" class="btn small primary" disabled>Keep edit</button>
@@ -266,7 +274,12 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 const SR = 48000;              // render rate; playback buffers are created at this rate (D1)
 const MAX_LEN = 384000;        // 8 s buffer ceiling (A-D7); each genome has its own ceiling, gl.maxLen
 const MIN_LEN = 14400;         // 0.3 s floor after trimming
-const NG = 100;                // SB2 gene count (A-D1)
+const NG = 106;                // gene count: SB2's 100 plus the LONG module (LD-D2)
+const NG_SB2 = 100;            // frozen: SB2 codes always carry this count (LD-D2)
+const NG_SB3 = 106;            // SB3 = SB2 + LONG
+const LONG_LENS = [15, 20, 30, 40, 50, 60]; // lg.len choices in seconds (QLD1)
+const EXCERPT_LEN = 384000;    // a long drone is bred and auditioned on its first 8 s (LD-D5)
+const LIM_LOOK = 96;           // limiter look-ahead; an exact excerpt needs this many samples past 8 s
 const NG1 = 43;                // SB1 gene count; genes 0-42 are SB1's, unchanged
 const CTRL = 16;               // control-rate block (samples)
 const TARGET_LUFS = -18;       // short-term K-weighted loudness target (D9)
@@ -387,6 +400,13 @@ const GENES = [
   G('sr.rate', 'MODSRC', 'exp', 0.1, 50, 'Hz'),
   G('ch.rate', 'MODSRC', 'exp', 1, 300, 'Hz'),
   ...mxGenes(1), ...mxGenes(2), ...mxGenes(3), ...mxGenes(4),
+  // --- SB3 genes 100-105: the LONG module (LD-D3), written only in SB3 codes ---
+  G('lg.len', 'LONG', 'dz', 6, 0, 's', LONG_LENS.map(v => v + ' s')),
+  G('lg.stretch', 'LONG', 'exp', 1, 40, '×'),
+  G('lg.path', 'LONG', 'disc', 3, 0, '', ['rise', 'fall', 'arch']),
+  G('lg.cutTo', 'LONG', 'bip', 3, 0, 'oct'),
+  G('lg.fmTo', 'LONG', 'bip', 1, 0, ''),
+  G('lg.swell', 'LONG', 'bip', 6, 0, 'dB'),
 ];
 const GI = Object.fromEntries(GENES.map((g, i) => [g.id, i]));
 const IS_DISC = GENES.map(g => g.curve === 'disc');
@@ -401,13 +421,16 @@ function mapGene(i, g) {
     case 'bip': { const x = 2 * g - 1; return c.a * x * x * x; }
     case 'disc': return Math.min(c.a - 1, Math.floor(g * c.a));
     case 'pz': { if (g < DEAD) return 0; const u = (g - DEAD) / (1 - DEAD); return c.b * u * u; }
+    // dead-zone choice (lg.len): off below DEAD, else one of c.a labelled values; returns the value, 0 when off
+    case 'dz': { if (g < DEAD) return 0; return LONG_LENS[Math.min(c.a - 1, Math.floor((g - DEAD) / (1 - DEAD) * c.a))]; }
   }
 }
 const VOWELS = ['a', 'e', 'i', 'o', 'u'];
 function fmtGene(i, g) {
   const c = GENES[i], v = mapGene(i, g);
   if (c.curve === 'disc') return c.labels ? String(c.labels[v]) : String(v);
-  if (c.curve === 'pz' && v === 0) return 'off';
+  if ((c.curve === 'pz' || c.curve === 'dz') && v === 0) return 'off';
+  if (c.curve === 'dz') return v + ' s';
   if (c.id.endsWith('.amt') && c.id.startsWith('mx') && Math.abs(2 * g - 1) < 1 / 64) return 'off';
   if (c.unit === 'wave') return ['sine', 'tri', 'saw', 'square'][Math.min(3, Math.round(v))] + ' ' + v.toFixed(2);
   if (c.unit === 'vowel') return VOWELS[Math.min(4, Math.round(v))] + ' ' + v.toFixed(2);
@@ -418,7 +441,7 @@ function fmtGene(i, g) {
 
 // Crossover modules (A-D9): a module's genes travel together in Module mode.
 const MODULES = ['OSC1', 'OSC2', 'NOISE', 'FILTER', 'AMP', 'PENV', 'DRIVE', 'SPACE', 'LFO1', 'LFO2',
-  'GLOBAL', 'EXCITER', 'MODAL', 'STRING', 'REPEAT', 'FILTER2', 'FORMANT', 'COLOUR', 'REVERB', 'MODSRC', 'MX1', 'MX2', 'MX3', 'MX4'];
+  'GLOBAL', 'EXCITER', 'MODAL', 'STRING', 'REPEAT', 'FILTER2', 'FORMANT', 'COLOUR', 'REVERB', 'MODSRC', 'MX1', 'MX2', 'MX3', 'MX4', 'LONG'];
 const MODULE_GENES = MODULES.map(m => GENES.map((g, i) => g.mod === m ? i : -1).filter(i => i >= 0));
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 // Lock groups are what people think in, so they differ slightly from crossover modules (D5, A-D9).
@@ -438,6 +461,8 @@ const LOCK_GROUPS = [
   { id: 'REPEAT', label: 'Repeat', genes: range(61, 66) },
   { id: 'FILTER2', label: 'Filter 2', genes: range(67, 73) },
   { id: 'COLOUR', label: 'Colour', genes: range(74, 80) },
+  // LD-D1, QLD9: locked or not, LONG is switched off outside Long drones (the category wins there)
+  { id: 'LONG', label: 'Long drone', genes: range(100, 105) },
 ];
 
 // Optional modules (A-D6): only those switched on are written into an SB2 code; the rest decode to SB1_FILL.
@@ -447,12 +472,14 @@ const OPT_MODULES = [
   { id: 'RING', genes: [74, 75] }, { id: 'SHIFT', genes: [76, 77] }, { id: 'CRUSH', genes: range(78, 80) },
   { id: 'REVERB', genes: range(81, 83) }, { id: 'MODSRC', genes: range(84, 87) },
   { id: 'MX1', genes: range(88, 90) }, { id: 'MX2', genes: range(91, 93) }, { id: 'MX3', genes: range(94, 96) }, { id: 'MX4', genes: range(97, 99) },
+  { id: 'LONG', genes: range(100, 105) }, // bit 15: set only in SB3 codes (LD-D2)
 ];
 const OPT_BIT = Object.fromEntries(OPT_MODULES.map((m, i) => [m.id, 1 << i]));
 // Enablers switch a module on; their "off" value is what the SB1 mapping writes (A-D1, A-D8).
 const EN_KIND = new Array(NG).fill(null);
 for (const id of ['md.level', 'ks.level', 'f2.mix', 'fo.mix', 'rm.mix', 'fs.mix', 'bc.mix', 'rv.mix']) EN_KIND[GI[id]] = 'pz';
 EN_KIND[GI['rp.count']] = 'count';
+EN_KIND[GI['lg.len']] = 'len';
 for (const n of [1, 2, 3, 4]) EN_KIND[GI[`mx${n}.amt`]] = 'amt';
 const MX_DEAD = 1 / 64;
 function isOffG(i, g) { return EN_KIND[i] === 'amt' ? Math.abs(2 * g - 1) < MX_DEAD : g < DEAD; }
@@ -497,11 +524,14 @@ const CATEGORY_DEFS = {
     'am.hold': [0.6, 1], 'am.sustain': [0.5, 1], 'ns.decay': [0.7, 1] }, poff: { 'mx1.amt': 0 } },
   anything: { label: 'Anything', r: {} },
 };
+// Long drones (LD-D1): Drones' ranges with LONG always on. gl.maxLen does not matter (the excerpt is 8 s).
+CATEGORY_DEFS.longdrones = { label: 'Long drones', long: true, r: { ...CATEGORY_DEFS.drones.r, 'lg.len': [DEAD + 0.001, 1] }, poff: { ...CATEGORY_DEFS.drones.poff } };
+const isLongCat = cat => !!(CATEGORY_DEFS[cat] && CATEGORY_DEFS[cat].long);
 const CAT_RANGES = {};
 for (const [k, def] of Object.entries(CATEGORY_DEFS)) {
   const r = new Float64Array(NG * 2);
   for (let i = 0; i < NG; i++) {
-    const id = GENES[i].id, rr = def.r[id] || BASELINE[id] || [0, 1];
+    const id = GENES[i].id, rr = def.r[id] || BASELINE[id] || (id === 'lg.len' ? [0, 0] : [0, 1]);
     r[2 * i] = rr[0]; r[2 * i + 1] = rr[1];
   }
   CAT_RANGES[k] = r;
@@ -531,8 +561,9 @@ function gauss(rng) {
    3. GENOME CODEC  (D3, D8; SB2: A-D5, A-D6)
    SB1: [43] · 43×uint16 BE · seed uint32 BE · Fletcher-16 = 93 bytes
    SB2: [100] · module mask uint16 BE · genes 0-44 · genes of masked modules · seed · Fletcher-16
+   SB3: the same with [106] and mask bit 15 (LONG, genes 100-105); LONG off is always written as SB2 (LD-D2)
    ===================================================================== */
-const CODE_PREFIX = 'SB2-';
+const CODE_PREFIX = 'SB2-'; // a genome with LONG on is written as SB3- (LD-D2)
 function quant(g) { return Math.max(0, Math.min(65535, Math.round(g * 65535))); }
 function fletcher16(bytes, n) {
   let s1 = 0, s2 = 0;
@@ -554,6 +585,7 @@ function activeMask(q) {
   if (on('fs.mix')) m |= OPT_BIT.SHIFT;
   if (on('bc.mix')) m |= OPT_BIT.CRUSH;
   if (on('rv.mix')) m |= OPT_BIT.REVERB;
+  if (on('lg.len')) m |= OPT_BIT.LONG;
   for (let n = 0; n < 4; n++) {
     if (!on(`mx${n + 1}.amt`)) continue;
     m |= OPT_BIT['MX' + (n + 1)];
@@ -575,13 +607,14 @@ function encode(q0, seed) {
   const q = canonical(q0), m = activeMask(q);
   const genes = range(0, ALWAYS_N - 1);
   OPT_MODULES.forEach((mod, b) => { if (m & (1 << b)) genes.push(...mod.genes); });
+  const long = !!(m & OPT_BIT.LONG);
   const b = new Uint8Array(3 + 2 * genes.length + 6);
-  b[0] = NG; b[1] = m >> 8; b[2] = m & 255;
+  b[0] = long ? NG_SB3 : NG_SB2; b[1] = m >> 8; b[2] = m & 255;
   genes.forEach((gi, k) => { b[3 + 2 * k] = q[gi] >> 8; b[4 + 2 * k] = q[gi] & 255; });
   const o = 3 + 2 * genes.length, s = seed >>> 0;
   b[o] = s >>> 24; b[o + 1] = (s >>> 16) & 255; b[o + 2] = (s >>> 8) & 255; b[o + 3] = s & 255;
   const f = fletcher16(b, o + 4); b[o + 4] = f >> 8; b[o + 5] = f & 255;
-  return CODE_PREFIX + b64url(b);
+  return (long ? 'SB3-' : CODE_PREFIX) + b64url(b);
 }
 class CodeError extends Error {}
 function codeBytes(body) {
@@ -597,10 +630,10 @@ function decode(code) {
   const m = /^SB(\d+)-/.exec(c);
   if (!m) throw new CodeError('Not a Sound Breeder code');
   const ver = +m[1];
-  if (ver > 2) throw new CodeError(`Made by a newer Sound Breeder (SB${m[1]})`);
+  if (ver > 3) throw new CodeError(`Made by a newer Sound Breeder (SB${m[1]})`);
   if (ver < 1 || m[1] !== String(ver)) throw new CodeError('Not a Sound Breeder code');
   const b = codeBytes(c.slice(m[0].length));
-  return ver === 1 ? decodeSB1(b) : decodeSB2(b);
+  return ver === 1 ? decodeSB1(b) : decodeMasked(b, ver);
 }
 function decodeSB1(b) {
   if (b.length !== 93) throw new CodeError('Code is damaged or incomplete (wrong length)');
@@ -611,10 +644,11 @@ function decodeSB1(b) {
   const seed = ((b[87] << 24) | (b[88] << 16) | (b[89] << 8) | b[90]) >>> 0;
   return { q, seed, ver: 1 };
 }
-function decodeSB2(b) {
-  if (b.length < 3 || b[0] !== NG) throw new CodeError('Code is damaged or incomplete (gene count)');
+/** SB2 and SB3 share one layout; only the gene count and the LONG bit (15) differ (LD-D2). */
+function decodeMasked(b, ver) {
+  if (b.length < 3 || b[0] !== (ver === 2 ? NG_SB2 : NG_SB3)) throw new CodeError('Code is damaged or incomplete (gene count)');
   const m = (b[1] << 8) | b[2];
-  if (m >= 1 << OPT_MODULES.length) throw new CodeError('Code is damaged or incomplete (module mask)');
+  if (m >= 1 << (ver === 2 ? 15 : 16)) throw new CodeError('Code is damaged or incomplete (module mask)');
   const genes = range(0, ALWAYS_N - 1);
   OPT_MODULES.forEach((mod, k) => { if (m & (1 << k)) genes.push(...mod.genes); });
   const o = 3 + 2 * genes.length;
@@ -623,7 +657,8 @@ function decodeSB2(b) {
   const q = Uint16Array.from(SB1_FILL);
   genes.forEach((gi, k) => { q[gi] = (b[3 + 2 * k] << 8) | b[4 + 2 * k]; });
   const seed = ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
-  return { q, seed, ver: 2 };
+  // an SB3 code with LONG off is the SB2 genome it re-encodes to (LD-D2)
+  return { q, seed, ver: m & OPT_BIT.LONG ? 3 : 2 };
 }
 
 /* =====================================================================
@@ -687,8 +722,15 @@ function apPhaseDelay(c, w) {
   let d = -arg / w; while (d < 0) d += 2 * Math.PI / w; return d;
 }
 
-/** Render a genome to raw mono samples. Returns { out, len, invalid, maxN }. */
-function renderRaw(q, seed) {
+/** Render a genome to raw mono samples in one go. Returns { out, len, invalid, maxN }. */
+function renderRaw(q, seed, stopAt = Infinity) { return RENDER_PLAIN(q, seed, stopAt); }
+/**
+ * The renderer as a resumable generator (LD-D5). It runs until sample `pauseN`, yields {n, out}, and continues to
+ * the sample passed to next(). Every value depends on n only, never on where it paused, so any sequence of steps
+ * gives the same samples. A one-shot render (pauseN = Infinity) never pauses and is the A1/A2 renderer unchanged.
+ * At the end it returns { out, len, invalid, maxN }.
+ */
+function* renderGen(q, seed, pauseN) {
   const v = new Float64Array(NG);
   for (let i = 0; i < NG; i++) v[i] = mapGene(i, q[i] / 65535);
   const P = id => v[GI[id]];
@@ -701,10 +743,16 @@ function renderRaw(q, seed) {
   const drType = P('dr.type'), pre = Math.pow(10, P('dr.drive') / 20), drMix = P('dr.mix');
   const cbF = P('cb.freq'), cbFb = P('cb.feedback'), cbMix = P('cb.mix');
   const dlT = P('dl.time'), dlFb = P('dl.feedback'), dlMix = P('dl.mix');
-  const lfo = [1, 2].map(n => ({ rate: P(`l${n}.rate`), depth: P(`l${n}.depth`), target: P(`l${n}.target`), shape: P(`l${n}.shape`) }));
+  // LONG (LD-D3): off for every SB1/SB2 genome, where lgSt = 1 leaves each product below bit-identical
+  const lgLen = P('lg.len'), longOn = lgLen > 0, lgSt = longOn ? P('lg.stretch') : 1;
+  // the centre code (32768) of a cubic bipolar gene is 3e-15 off zero; snap it, so "nothing routed" really is nothing
+  const snap0 = v => Math.abs(v) < 1e-6 ? 0 : v;
+  const lgPath = P('lg.path'), lgCut = snap0(P('lg.cutTo')), lgFm = snap0(P('lg.fmTo')), lgSwell = snap0(P('lg.swell'));
+  const lfo = [1, 2].map(n => ({ rate: P(`l${n}.rate`) / lgSt, depth: P(`l${n}.depth`), target: P(`l${n}.target`), shape: P(`l${n}.shape`) }));
 
   // ---- SB2 parameters (A-D1) ----
-  const maxN = Math.round(MAXLEN_S[P('gl.maxLen')] * SR);
+  const maxN = longOn ? lgLen * SR : Math.round(MAXLEN_S[P('gl.maxLen')] * SR);
+  const FADE_N = 3 * SR, fadeStart = maxN - FADE_N; // a long drone ends with a fixed 3 s fade (LD-D4)
   const nsType = P('ns.type');
   const mdL = P('md.level'), ksL = P('ks.level'), rpN = P('rp.count') + 1;
   const f2Mix = P('f2.mix'), foMix = P('fo.mix'), rmMix = P('rm.mix'), fsMix = P('fs.mix'), bcMix = P('bc.mix'), rvMix = P('rv.mix');
@@ -718,9 +766,10 @@ function renderRaw(q, seed) {
   }
   const mxOn = mx.length > 0;
   // `sb2` marks any path SB1 never took; SB1 codes keep exactly SB1's loop and early stop.
-  const sb2 = exOn || rpOn || f2On || foOn || rmOn || fsOn || bcOn || rvOn || mxOn || nsType !== 0 || maxN !== 144000;
+  const sb2 = exOn || rpOn || f2On || foOn || rmOn || fsOn || bcOn || rvOn || mxOn || nsType !== 0 || maxN !== 144000 || longOn;
 
-  const out = new Float32Array(maxN);
+  // a long render allocates only what it has been asked for, and grows when resumed
+  let out = new Float32Array(Math.min(maxN, pauseN));
   const rngN = mulberry32(seed ^ 0x9E3779B9), rngS = mulberry32(seed ^ 0x85EBCA6B), rngP = mulberry32((seed + 0x632BE5AB) >>> 0);
   let ph1 = rngP(), ph2 = rngP(), mph1 = rngP(), mph2 = rngP();
   const lph = [rngP(), rngP()], lsh = [rngS() * 2 - 1, rngS() * 2 - 1];
@@ -728,8 +777,10 @@ function renderRaw(q, seed) {
   const rngT = mulberry32(seed ^ 0x27D4EB2F), rngE = mulberry32(seed ^ 0x165667B1), rngM = mulberry32(seed ^ 0x1B873593), rngR = mulberry32(seed ^ 0xCC9E2D51);
 
   const decMul = Math.exp(-LN1000 / (dec * SR)), relMul = Math.exp(-LN1000 / (rel * SR));
-  const nsMul = Math.exp(-LN1000 / (nsDec * SR)), peMul = Math.exp(-LN1000 / (peTime * SR)), feMul = Math.exp(-LN1000 / (fEnvDec * SR));
-  const atkN = Math.max(1, Math.round(atk * SR)), gateN = atkN + Math.max(1, Math.round(hold * SR));
+  const nsMul = Math.exp(-LN1000 / (nsDec * SR)), peMul = Math.exp(-LN1000 / (peTime * SR)), feMul = Math.exp(-LN1000 / (fEnvDec * lgSt * SR));
+  const atkN = Math.max(1, Math.round(atk * SR));
+  // a long drone holds until its release, timed to end with the sound (LD-D4); otherwise attack + hold
+  const gateN = longOn ? Math.max(atkN + 1, maxN - Math.round(rel * SR)) : atkN + Math.max(1, Math.round(hold * SR));
   const nsA = 1 - Math.exp(-2 * Math.PI * Math.min(nsTone, 0.45 * SR) / SR);
   const NYQ = 0.45 * SR;
   const cb = new Float64Array(4096), cbScale = 1 - 0.7 * Math.abs(cbFb);
@@ -819,7 +870,7 @@ function renderRaw(q, seed) {
   const rvA = 1 - Math.exp(-2 * Math.PI * Math.min(P('rv.damp'), NYQ) / SR);
   if (rvOn) { const rt = P('rv.decay'); for (let i = 0; i < 8; i++) rvG[i] = Math.pow(10, -3 * RV_D[i] / (SR * rt)); }
   // ---- mod sources (A-D1 MODSRC) ----
-  const meAtk = P('me.attack'), meDec = P('me.decay'), srRate = P('sr.rate'), chRate = P('ch.rate');
+  const meAtk = P('me.attack') * lgSt, meDec = P('me.decay') * lgSt, srRate = P('sr.rate') / lgSt, chRate = P('ch.rate');
   let srPh = 0, srA = rngM() * 2 - 1, srB = rngM() * 2 - 1, chPh = 0, chX = 0.1 + 0.8 * rngM(), chA = 2 * chX - 1, chB = chA;
   const mods = new Float64Array(16), srcV = new Float64Array(8);
   let mAmpF = 1;
@@ -842,6 +893,7 @@ function renderRaw(q, seed) {
   if (f2On) updateF2(f2Fc);
 
   for (let n = 0; n < maxN; n++) {
+    if (n === pauseN) { pauseN = yield { n, out }; if (out.length < Math.min(maxN, pauseN)) { const o = new Float32Array(maxN); o.set(out); out = o; } } // grows once, to the full length
     // ---- repeater: a new event restarts the envelopes and the exciter (A-D4) ----
     if (rpOn && nextEv < evT.length && n === evT[nextEv]) {
       evK = nextEv++; evStart = n; lev = Math.pow(rpDecay, evK); a0 = amp;
@@ -902,6 +954,13 @@ function renderRaw(q, seed) {
       if (mxOn) { const fm = Math.max(0, 1 + mods[2]); idx1 *= fm; idx2 *= fm; }
       ampMod = la;
       if (mxOn) { ampMod = la * mAmpF; lc += 5 * mods[5]; }
+      if (longOn) {
+        // the morph path p(t) over the whole length (LD-D3), from the sine table so it is the same in every engine
+        const tt = n / maxN, pth = lgPath === 0 ? 0.5 - 0.5 * sinT(tt / 2 + 0.25) : lgPath === 1 ? 0.5 + 0.5 * sinT(tt / 2 + 0.25) : 0.5 - 0.5 * sinT(tt + 0.25);
+        lc += lgCut * pth;
+        const fmk = Math.max(0, 1 + lgFm * pth); idx1 *= fmk; idx2 *= fmk;
+        ampMod *= Math.pow(10, lgSwell * pth / 20);
+      }
       let fc = fc0 * Math.pow(2, fEnvAmt * fEnv + lc);
       fc = fc < 20 ? 20 : fc > NYQ ? NYQ : fc;
       const g = Math.tan(Math.PI * fc / SR);
@@ -1085,6 +1144,7 @@ function renderRaw(q, seed) {
       rvW++;
       y = y * (1 - rvMix) + 0.35 * wet * rvMix;
     }
+    if (longOn && n >= fadeStart) y *= (maxN - n) / FADE_N;
     out[n] = y;
     const ay = y < 0 ? -y : y;
     if (!(ay < 1e6)) { invalid = true; len = n + 1; break; }
@@ -1092,7 +1152,7 @@ function renderRaw(q, seed) {
     if (ay > winPeak) winPeak = ay;
     if ((n & 1023) === 1023) {
       // stop early once the gate is over and every tail is below -70 dB re peak (D1, A-D2)
-      if (released && amp < 3e-4 && winPeak <= peak * 3e-4 && (!sb2 || sb2TailsQuiet(n))) { len = n + 1; break; }
+      if (!longOn && released && amp < 3e-4 && winPeak <= peak * 3e-4 && (!sb2 || sb2TailsQuiet(n))) { len = n + 1; break; }
       winPeak = 0; tailPk = 0;
     }
   }
@@ -1106,6 +1166,16 @@ function renderRaw(q, seed) {
   }
   return { out, len, invalid, maxN };
 }
+/**
+ * A generator runs about 20 % slower than a plain function in V8, so every render that never pauses uses a plain
+ * copy compiled from the same source with the pause line removed: one DSP source, two compiled forms.
+ */
+const RENDER_PLAIN = (() => {
+  // the plain copy stops at pauseN instead of pausing (an 8 s excerpt of a long drone)
+  const src = renderGen.toString().replace('function* renderGen(', 'function renderPlain(').replace(/^(\s*)if \(n === pauseN\) \{ pauseN = yield .*$/m, '$1if (n === pauseN) { len = n; break; }');
+  if (/\byield\b/.test(src) || !src.includes('{ len = n; break; }')) throw new Error('renderPlain: pause line not replaced');
+  return new Function('return ' + src)();
+})();
 
 /* =====================================================================
    5. ANALYSIS AND SAFETY  (D9, D12; SB2: A-D7, A-D11)
@@ -1134,7 +1204,7 @@ function kLoudness(x, len) {
 }
 
 /** Look-ahead peak limiter (2 ms, linear attack, 80 ms release) plus a hard clamp. */
-function limitBuffer(x, len, ceil) {
+function limitBuffer(x, len, ceil, stateAt = 0) {
   const L = 96;
   const req = new Float32Array(len);
   for (let n = 0; n < len; n++) { const a = Math.abs(x[n]); req[n] = a > ceil ? ceil / a : 1; }
@@ -1148,17 +1218,18 @@ function limitBuffer(x, len, ceil) {
   }
   const out = new Float32Array(len);
   const rc = 1 - Math.exp(-1 / (0.08 * SR));
-  let sum = 0, g = 1, heavy = 0, loud = 0;
+  let sum = 0, g = 1, heavy = 0, loud = 0, state = null;
   for (let n = 0; n < len; n++) {
     sum += m[n]; if (n >= L) sum -= m[n - L];
     const avg = sum / Math.min(n + 1, L);
     g = Math.min(avg, g + (1 - g) * rc);
+    if (n === stateAt - 1) state = { sum, g, mTail: m.slice(n - L + 1, n + 1) }; // where a long drone's limiter resumes
     let y = x[n] * g;
     y = y > ceil ? ceil : y < -ceil ? -ceil : y;
     out[n] = y;
     if (Math.abs(x[n]) > 0.01) { loud++; if (g < 0.5012) heavy++; }
   }
-  return { out, heavyFrac: loud ? heavy / loud : 0 };
+  return { out, heavyFrac: loud ? heavy / loud : 0, state };
 }
 
 // FFT (radix-2, 1024 points) for features
@@ -1436,6 +1507,140 @@ function safetyProcess(raw, rawLen, cap = MAX_LEN) {
   const reasonRelaxed = reason || (relaxedHi ? 'piercing' : tail);
   return { samples: out, len: end, reason: reasonStrict, reasonRelaxed, features: feat.f, loudness: kLoudness(out, end) };
 }
+/**
+ * Safety for a long drone's 8 s excerpt (LD-D7): D9/A-D7 without the trim, fade-out and padding, so the excerpt is
+ * exactly the first 8 s of the full sound. It renders 96 samples past 8 s for the limiter's look-ahead and returns
+ * the gain, DC-blocker and limiter states that the full sound continues from.
+ */
+function safetyExcerpt(raw, rawLen) { const it = safetyExcerptGen(raw, rawLen); let r = it.next(); while (!r.done) r = it.next(); return r.value; }
+/** safetyExcerpt in pieces: it yields between passes so the sliced full render never blocks a frame. */
+function* safetyExcerptGen(raw, rawLen) {
+  const E = EXCERPT_LEN;
+  let reason = null;
+  for (let n = 0; n < rawLen; n++) { if (!(Math.abs(raw[n]) <= 1000)) { reason = 'invalid'; break; } }
+  if (reason || rawLen < E) {
+    const z = new Float32Array(E);
+    return { samples: z, len: E, reason: 'invalid', reasonRelaxed: 'invalid', features: computeFeatures(z, E).f, loudness: -Infinity, long: null };
+  }
+  if (isRumble(raw, rawLen)) reason = 'rumble';
+  yield;
+  const x = new Float32Array(rawLen), R = 1 - 2 * Math.PI * 20 / SR;
+  let px = 0, py = 0, dc = null;
+  for (let n = 0; n < rawLen; n++) { const s0 = raw[n]; py = s0 - px + R * py; px = s0; x[n] = py; if (n === E - 1) dc = { px, py }; }
+  for (let n = 0; n < 48; n++) x[n] *= n / 48;
+  const L0 = kLoudness(x, rawLen), MAXG = dbToLin(30);
+  let gain;
+  if (!isFinite(L0) || TARGET_LUFS - L0 > 30) { reason = reason || 'silence'; gain = isFinite(L0) ? MAXG : 1; }
+  else gain = dbToLin(TARGET_LUFS - L0);
+  const y = new Float32Array(rawLen);
+  let lim, used = gain;
+  for (let it = 0; it < 6; it++) {
+    for (let n = 0; n < rawLen; n++) y[n] = x[n] * gain;
+    lim = limitBuffer(y, rawLen, CEIL, E); used = gain;
+    yield;
+    const diff = TARGET_LUFS - kLoudness(lim.out, rawLen);
+    if (!isFinite(diff) || Math.abs(diff) < 0.3 || gain >= MAXG) break;
+    gain = Math.min(MAXG, gain * dbToLin(diff));
+  }
+  if (!reason && lim.heavyFrac > 0.25) reason = 'overlimited';
+  const out = lim.out.slice(0, E);
+  yield;
+  const feat = computeFeatures(out, E);
+  yield;
+  const tail = subRmsDb(out, E) > SUB_LIMIT_DB ? 'sub excursion' : null;
+  const relaxedHi = feat.centroid > 16000 || (feat.hiShare > 0.5 && feat.flat < 0.15);
+  return { samples: out, len: E, reason: reason || (feat.centroid > 8000 ? 'piercing' : tail), reasonRelaxed: reason || (relaxedHi ? 'piercing' : tail),
+    features: feat.f, loudness: kLoudness(out, E), long: { gain: used, dc, lim: lim.state, ceil: CEIL } };
+}
+
+/**
+ * Safety for a long drone's full sound (LD-D8), run in slices on the main thread. The first 8 s are the excerpt,
+ * copied exactly; after it the excerpt's gain, DC blocker and limiter continue, and a rider can only turn the
+ * level down: it looks ahead with a backward pass (falls ≤ 6 dB/s) and rises ≤ 1 dB/s, and is 1 until 8 s + 2 ms.
+ * Checks run per 10 s section; a failure after the excerpt is reported with its time, not as a rejection.
+ * raw is the full raw render, processed in place. Returns { samples, len, late }.
+ */
+const RIDER_TARGET = -16, RIDER_HOP = 1200, RIDER_WIN = 4800, LD_SECTION = 10 * SR;
+async function safetyLong(raw, total, ex, slice) {
+  const E = EXCERPT_LEN, st = ex.long, Rdc = 1 - 2 * Math.PI * 20 / SR;
+  let late = null;
+  const fail = (why, n) => { if (!late) late = { reason: why, atSec: Math.max(E, n) / SR }; };
+  // pass 1, per section: invalid and rumble checks on the raw signal, then the DC blocker in place from 8 s
+  let px = st.dc.px, py = st.dc.py;
+  for (let a = 0; a < total; a += LD_SECTION) {
+    const b = Math.min(total, a + LD_SECTION);
+    for (let n = a; n < b; n++) if (!(Math.abs(raw[n]) <= 1000)) { fail('invalid', n); raw.fill(0, E); raw.set(ex.samples.subarray(0, E), 0); return { samples: raw, len: total, late }; } // only the safe excerpt, then silence
+    if (b > E && isRumble(raw.subarray(Math.max(a, E - SR), b), b - Math.max(a, E - SR))) fail('rumble', a);
+    for (let n = Math.max(a, E); n < b; n++) { const s0 = raw[n]; py = s0 - px + Rdc * py; px = s0; raw[n] = py; }
+    await slice();
+  }
+  // K-weighted energy per 25 ms hop after the excerpt, for the rider
+  const nh = Math.ceil(total / RIDER_HOP), hopE = new Float64Array(nh);
+  { let x1 = 0, x2 = 0, y1 = 0, y2 = 0, u1 = 0, u2 = 0, z1 = 0, z2 = 0;
+    for (let a = E; a < total; a += SR) {
+      for (let n = a, b = Math.min(total, a + SR); n < b; n++) {
+        const s0 = raw[n] * st.gain;
+        const yk = KS.b[0] * s0 + KS.b[1] * x1 + KS.b[2] * x2 - KS.a[1] * y1 - KS.a[2] * y2; x2 = x1; x1 = s0; y2 = y1; y1 = yk;
+        const z = yk - 2 * u1 + u2 - KH.a[1] * z1 - KH.a[2] * z2; u2 = u1; u1 = yk; z2 = z1; z1 = z;
+        hopE[(n / RIDER_HOP) | 0] += z * z;
+      }
+      await slice();
+    } }
+  // rider in dB per hop: never above 0, low enough that each 100 ms window stays ≤ RIDER_TARGET
+  const per = RIDER_WIN / RIDER_HOP, rid = new Float64Array(nh), firstFree = Math.ceil((E + LIM_LOOK) / RIDER_HOP);
+  for (let k = 0; k < nh; k++) {
+    let e = 0; for (let j = k; j < Math.min(nh, k + per); j++) e += hopE[j];
+    const Ld = e > 0 ? -0.691 + 10 * Math.log10(e / RIDER_WIN) : -Infinity;
+    rid[k] = Math.min(0, RIDER_TARGET - Ld);
+  }
+  const fall = 6 * RIDER_HOP / SR, rise = 1 * RIDER_HOP / SR;
+  for (let k = nh - 2; k >= 0; k--) rid[k] = Math.min(rid[k], rid[k + 1] + fall);
+  // before 8 s the rider is 1; from there it falls at ≤ 6 dB/s, never in one step (the limiter catches the overshoot)
+  for (let k = 0; k < nh; k++) rid[k] = k < firstFree ? 0 : Math.max(Math.min(rid[k], rid[k - 1] + rise), rid[k - 1] - fall);
+  // total gain per hop (excerpt gain × rider), interpolated per sample; exactly the excerpt gain until the rider is free
+  const gl = new Float64Array(nh + 1);
+  for (let k = 0; k < nh; k++) gl[k] = st.gain * Math.pow(10, rid[k] / 20);
+  gl[nh] = gl[nh - 1];
+  const gainAt = n => { const k = (n / RIDER_HOP) | 0; return k < firstFree ? st.gain : gl[k] + (gl[k + 1] - gl[k]) * (n - k * RIDER_HOP) / RIDER_HOP; };
+  // pass 2: gain × rider, then the limiter continuing from the excerpt's state, in place
+  const L = LIM_LOOK, ceil = st.ceil, rc = 1 - Math.exp(-1 / (0.08 * SR));
+  let sum = st.lim.sum, g = st.lim.g;
+  const mRing = Float32Array.from(st.lim.mTail); // m[n-L .. n-1]
+  let heavy = 0, loud = 0, secStart = E;
+  const reqAt = n => { if (n >= total) return 1; const a = Math.abs(raw[n] * gainAt(n)); return Math.fround(a > ceil ? ceil / a : 1); };
+  // forward minimum over [n, n+L] with a monotonic deque of (index, value)
+  const dqI = new Int32Array(L + 2), dqV = new Float32Array(L + 2); let dh = 0, dt = 0, nextIn = E;
+  const push = n => { const v = reqAt(n); while (dt > dh && dqV[(dt - 1) % (L + 2)] >= v) dt--; dqI[dt % (L + 2)] = n; dqV[dt % (L + 2)] = v; dt++; };
+  const CH = SR;
+  for (let a = E; a < total; a += CH) {
+    const b = Math.min(total, a + CH);
+    for (let n = a; n < b; n++) {
+      while (nextIn <= n + L) push(nextIn++);
+      while (dqI[dh % (L + 2)] < n) dh++;
+      const mv = dqV[dh % (L + 2)];
+      sum += mv; sum -= mRing[(n - E) % L]; mRing[(n - E) % L] = mv;
+      const avg = sum / L;
+      g = Math.min(avg, g + (1 - g) * rc);
+      const xin = raw[n] * gainAt(n);
+      let yv = xin * g; yv = yv > ceil ? ceil : yv < -ceil ? -ceil : yv;
+      raw[n] = yv;
+      if (Math.abs(xin) > 0.01) { loud++; if (g < 0.5012) heavy++; }
+      if ((n + 1) % LD_SECTION === 0 || n === total - 1) { if (loud && heavy / loud > 0.25) fail('overlimited', secStart); heavy = 0; loud = 0; secStart = n + 1; }
+    }
+    await slice();
+  }
+  raw.set(ex.samples.subarray(0, E), 0);
+  // pass 3: spectral checks per 10 s section (the excerpt's own verdict already covers 0-8 s)
+  for (let a = 0; a < total; a += LD_SECTION) {
+    const b = Math.min(total, a + LD_SECTION), sec = raw.subarray(a, b);
+    if (b <= E) continue;
+    const f = computeFeatures(sec, b - a);
+    if (f.centroid > 8000) fail('piercing', a);
+    else if (subRmsDb(sec, b - a) > SUB_LIMIT_DB) fail('sub excursion', a);
+    await slice();
+  }
+  return { samples: raw, len: total, late };
+}
 /** The safety verdict for a breed's category: only Drums & hats and Glitch use the relaxed high-frequency rule. */
 function reasonIn(r, cat) { return isRelaxedCat(cat) ? r.reasonRelaxed : r.reason; }
 
@@ -1446,9 +1651,19 @@ function renderCode(code) {
   let r = RENDER_CACHE.get(code);
   if (r) { RENDER_CACHE.delete(code); RENDER_CACHE.set(code, r); return r; }
   const { q, seed } = decode(code);
-  const raw = renderRaw(q, seed);
-  r = safetyProcess(raw.out, raw.len, raw.maxN);
-  if (raw.invalid) { r.reason = 'invalid'; r.reasonRelaxed = 'invalid'; }
+  if (activeMask(q) & OPT_BIT.LONG) {
+    const raw = renderRaw(q, seed, EXCERPT_LEN + LIM_LOOK);
+    r = safetyExcerpt(raw.out, raw.len);
+    r.fullLen = raw.maxN; r.code = code;
+  } else {
+    const raw = renderRaw(q, seed);
+    r = safetyProcess(raw.out, raw.len, raw.maxN);
+    if (raw.invalid) { r.reason = 'invalid'; r.reasonRelaxed = 'invalid'; }
+  }
+  return cacheRender(code, r);
+}
+function cacheRender(code, r) {
+  if (RENDER_CACHE.has(code)) return RENDER_CACHE.get(code);
   RENDER_CACHE.set(code, r);
   cacheBytes += r.samples.byteLength;
   while (cacheBytes > CACHE_BYTES && RENDER_CACHE.size > 1) {
@@ -1456,6 +1671,84 @@ function renderCode(code) {
     cacheBytes -= RENDER_CACHE.get(k0).samples.byteLength; RENDER_CACHE.delete(k0);
   }
   return r;
+}
+/**
+ * The full sound of a long drone (LD-D9), rendered and made safe in main-thread slices of about 20 ms, so no task
+ * blocks a frame. The two most recent full sounds are kept (LD-D10). onProgress(fraction) is called between slices.
+ * Returns { samples, len, late } where late is { reason, atSec } for a check that failed only after the excerpt.
+ */
+/**
+ * renderCode for a breed that yields: a long drone's 8 s excerpt renders in ~15 ms slices (it is a 200-400 ms block
+ * otherwise). Same samples as renderCode, because the renderer gives the same result for any pause points.
+ */
+const LONG_SLICE_MS = 15;
+async function renderCodeSliced(code) {
+  if (RENDER_CACHE.has(code) || !isLongQ(decode(code).q)) return renderCode(code);
+  const { q, seed } = decode(code), XL = EXCERPT_LEN + LIM_LOOK;
+  let step = 2400, t0 = performance.now();
+  const gen = renderGen(q, seed, step);
+  let r = gen.next();
+  while (!r.done && r.value.n < XL) {
+    const ms = performance.now() - t0;
+    step = Math.max(2400, Math.min(192000, Math.round(step * Math.min(1.5, ms > 0 ? LONG_SLICE_MS / ms : 1.5))));
+    await yieldNow(); t0 = performance.now();
+    r = gen.next(Math.min(XL, r.value.n + step));
+  }
+  if (RENDER_CACHE.has(code)) return RENDER_CACHE.get(code);
+  const raw = r.done ? r.value : { out: r.value.out, len: XL, maxN: Math.round(longSecOfQ(q) * SR) };
+  const sg = safetyExcerptGen(raw.out, Math.min(raw.len, XL));
+  let sr = sg.next(); while (!sr.done) { await yieldNow(); sr = sg.next(); }
+  const ex = sr.value; ex.fullLen = Math.round(longSecOfQ(q) * SR); ex.code = code;
+  return cacheRender(code, ex);
+}
+function isLongQ(q) { return !!(activeMask(q) & OPT_BIT.LONG); }
+function longSecOfQ(q) { return mapGene(GI['lg.len'], q[GI['lg.len']] / 65535); }
+const LONG_CACHE = new Map(), LONG_KEEP = 2, LONG_INFLIGHT = new Map();
+let LONG_QUEUE = Promise.resolve();
+function longBytes() { let b = 0; for (const r of LONG_CACHE.values()) b += r.samples.byteLength; return b; }
+function renderFull(code, onProgress) {
+  const hit = LONG_CACHE.get(code);
+  if (hit) { LONG_CACHE.delete(code); LONG_CACHE.set(code, hit); return Promise.resolve(hit); }
+  if (LONG_INFLIGHT.has(code)) return LONG_INFLIGHT.get(code);
+  // one full render at a time, so the heap and slice bounds of LD-AC7/8 hold however many players are pressed
+  const prev = LONG_QUEUE;
+  const job = (async () => {
+    await prev.catch(() => {});
+    const again = LONG_CACHE.get(code); if (again) return again;
+    const { q, seed } = decode(code);
+    if (!(activeMask(q) & OPT_BIT.LONG)) { const r0 = renderCode(code); return { samples: r0.samples, len: r0.len, late: null }; }
+    let ex = RENDER_CACHE.get(code);
+    const XL = EXCERPT_LEN + LIM_LOOK;
+    let step = 2400, t0 = performance.now(); // a small first step: the generator's set-up and cold code come first
+    const slice = async () => { await yieldNow(); t0 = performance.now(); };
+    const gen = renderGen(q, seed, step);
+    let r = gen.next();
+    while (!r.done) {
+      const n = r.value.n;
+      // the excerpt comes from this same render when it is not cached: one pass, no 8 s block
+      if (n === XL && !ex) { const sg = safetyExcerptGen(r.value.out, XL); let sr = sg.next(); while (!sr.done) { await slice(); sr = sg.next(); } ex = sr.value; ex.fullLen = Math.round(mapGene(GI['lg.len'], q[GI['lg.len']] / 65535) * SR); ex.code = code; ex = cacheRender(code, ex); }
+      const ms = performance.now() - t0;
+      // aim for ~15 ms slices; grow at most 1.5× a step, because the code is slower per sample while it is still cold
+      step = Math.max(2400, Math.min(192000, Math.round(step * Math.min(1.5, ms > 0 ? 15 / ms : 1.5))));
+      if (onProgress) onProgress(0.8 * n / (ex ? ex.fullLen : 60 * SR));
+      await slice();
+      let lim = n + step; if (n < XL && lim > XL) lim = XL;
+      r = gen.next(lim);
+    }
+    if (!ex) ex = renderCode(code);
+    if (!ex.long) return { samples: ex.samples, len: ex.len, late: ex.reason ? { reason: ex.reason, atSec: 0 } : null };
+    const raw = r.value;
+    if (onProgress) onProgress(0.8);
+    const res = await safetyLong(raw.out, raw.len, ex, async () => { await slice(); });
+    if (raw.invalid) res.late = res.late || { reason: 'invalid', atSec: raw.len / SR };
+    LONG_CACHE.set(code, res);
+    while (LONG_CACHE.size > LONG_KEEP) LONG_CACHE.delete(LONG_CACHE.keys().next().value);
+    if (onProgress) onProgress(1);
+    return res;
+  })();
+  LONG_INFLIGHT.set(code, job); LONG_QUEUE = job;
+  job.finally(() => LONG_INFLIGHT.delete(code));
+  return job;
 }
 function fnv1a(samples) {
   const b = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
@@ -1470,13 +1763,14 @@ function fnv1a(samples) {
  * (see SPEC decision log); it is an upper bound because renders stop early on quiet tails.
  */
 const COST_BASE = 7.5;
-const COST = { EXCITER: 0.2, MODAL: 3.0, STRING: 0.4, REPEAT: 0.2, FILTER2: 0.4, FORMANT: 0.3, RING: 0.2, SHIFT: 0.5, CRUSH: 0.2, REVERB: 1.7, MODSRC: 1.0, MX1: 1.0, MX2: 1.0, MX3: 1.0, MX4: 1.0 };
+const COST = { LONG: 0.3, EXCITER: 0.2, MODAL: 3.0, STRING: 0.4, REPEAT: 0.2, FILTER2: 0.4, FORMANT: 0.3, RING: 0.2, SHIFT: 0.5, CRUSH: 0.2, REVERB: 1.7, MODSRC: 1.0, MX1: 1.0, MX2: 1.0, MX3: 1.0, MX4: 1.0 };
 const BREED_COST = 1200;
 function costOf(q) {
   const m = activeMask(q);
   let c = COST_BASE;
   OPT_MODULES.forEach((mod, b) => { if (m & (1 << b)) c += COST[mod.id]; });
-  return c * MAXLEN_S[mapGene(GI['gl.maxLen'], q[GI['gl.maxLen']] / 65535)];
+  // a long drone is bred on its 8 s excerpt, which never stops early (LD-D5)
+  return c * (m & OPT_BIT.LONG ? EXCERPT_LEN / SR : MAXLEN_S[mapGene(GI['gl.maxLen'], q[GI['gl.maxLen']] / 65535)]);
 }
 
 /* =====================================================================
@@ -1535,9 +1829,11 @@ function drawOn(i, lo, hi, rng) {
 /** Random genomes leave each optional module off with probability P_OFF (or the category's own), A-D8. */
 function randomGenome(cat, rng) {
   const def = CATEGORY_DEFS[cat] || CATEGORY_DEFS.anything, R = CAT_RANGES[cat] || CAT_RANGES.anything;
-  const q = new Uint16Array(NG);
+  const q = new Uint16Array(NG), long = isLongCat(cat);
   for (let i = 0; i < NG; i++) {
     const lo = R[2 * i], hi = R[2 * i + 1];
+    // outside Long drones the LONG genes stay at fill and draw nothing, so other categories' random streams are unchanged
+    if (i >= NG_SB2 && !long) { q[i] = SB1_FILL[i]; continue; }
     let g;
     if (EN_KIND[i]) {
       const p = def.poff && def.poff[GENES[i].id] !== undefined ? def.poff[GENES[i].id] : P_OFF;
@@ -1550,24 +1846,28 @@ function randomGenome(cat, rng) {
 /** parents: [{q, seed, w}] in pick order. Returns normalised genes and a seed (D16). */
 function crossover(parents, mode, rng) {
   const g = new Float64Array(NG), ws = parents.map(p => p.w);
+  // without a long parent the LONG genes are copied without a draw, so A2's seeded breeds are unchanged
+  const anyLong = parents.some(p => activeMask(p.q) & OPT_BIT.LONG), NX = anyLong ? NG : NG_SB2;
+  for (let i = NX; i < NG; i++) g[i] = parents[0].q[i] / 65535;
   let seedFrom;
   if (parents.length === 1) {
     for (let i = 0; i < NG; i++) g[i] = parents[0].q[i] / 65535;
     seedFrom = 0;
   } else if (mode === 'uniform') {
-    for (let i = 0; i < NG; i++) g[i] = parents[pickWeighted(ws, rng)].q[i] / 65535;
+    for (let i = 0; i < NX; i++) g[i] = parents[pickWeighted(ws, rng)].q[i] / 65535;
     seedFrom = pickWeighted(ws, rng);
   } else if (mode === 'blend') {
     const al = parents.map(p => p.w * (0.25 + rng()));
     const s = al.reduce((x, y) => x + y, 0);
     for (let j = 0; j < al.length; j++) al[j] /= s;
-    for (let i = 0; i < NG; i++) {
+    for (let i = 0; i < NX; i++) {
       if (IS_DISC[i]) g[i] = parents[pickWeighted(al, rng)].q[i] / 65535;
       else { let v = 0; for (let j = 0; j < parents.length; j++) v += al[j] * parents[j].q[i] / 65535; g[i] = v; }
     }
     seedFrom = pickWeighted(al, rng);
   } else {
     for (let m = 0; m < MODULES.length; m++) {
+      if (MODULES[m] === 'LONG' && !anyLong) continue;
       const pj = pickWeighted(ws, rng);
       for (const i of MODULE_GENES[m]) g[i] = parents[pj].q[i] / 65535;
       if (MODULES[m] === 'NOISE') seedFrom = pj;
@@ -1588,9 +1888,9 @@ function mutate(g, a, cat, locked, rng) {
   const R = CAT_RANGES[cat] || CAT_RANGES.anything;
   const sigma = 0.005 + 0.12 * Math.pow(a, 1.5);
   const pNudge = 0.25 + 0.5 * a, pJump = 0.02 + 0.08 * a;
-  const before = canonical(Uint16Array.from(g, quant));
+  const before = canonical(Uint16Array.from(g, quant)), long = isLongCat(cat);
   for (let i = 0; i < NG; i++) {
-    if (locked[i]) continue;
+    if (locked[i] || (i >= NG_SB2 && !long)) continue;
     const lo = R[2 * i], hi = R[2 * i + 1];
     if (EN_KIND[i]) {
       // an off module jumps on gently; an on module jumps off half the time
@@ -1640,7 +1940,7 @@ function clampUnlocked(g, cat, locked, rng = mulberry32(1)) {
 }
 // The optional modules an enabler switches on, besides its own (the exciter and mod sources are shared).
 const EN_MODULES = {};
-for (const [id, mods] of Object.entries({ 'md.level': ['MODAL', 'EXCITER'], 'ks.level': ['STRING', 'EXCITER'], 'rp.count': ['REPEAT'], 'f2.mix': ['FILTER2'], 'fo.mix': ['FORMANT'],
+for (const [id, mods] of Object.entries({ 'lg.len': ['LONG'], 'md.level': ['MODAL', 'EXCITER'], 'ks.level': ['STRING', 'EXCITER'], 'rp.count': ['REPEAT'], 'f2.mix': ['FILTER2'], 'fo.mix': ['FORMANT'],
   'rm.mix': ['RING'], 'fs.mix': ['SHIFT'], 'bc.mix': ['CRUSH'], 'rv.mix': ['REVERB'], 'mx1.amt': ['MX1', 'MODSRC'], 'mx2.amt': ['MX2', 'MODSRC'], 'mx3.amt': ['MX3', 'MODSRC'], 'mx4.amt': ['MX4', 'MODSRC'] }))
   EN_MODULES[GI[id]] = mods.map(m => OPT_MODULES.find(o => o.id === m));
 /**
@@ -1674,16 +1974,18 @@ function makeChild(parents, st, rng) {
   }
   let seed = s0;
   if (!TEST_FLAGS.noMutation && rng() < 0.1 * st.adventurousness) seed = Math.floor(rng() * 4294967296) >>> 0;
-  const q = Uint16Array.from(g, quant);
+  const q = longRule(Uint16Array.from(g, quant), st.category);
   return { q: TEST_FLAGS.noMutation ? q : canonical(q), seed };
 }
+/** LD-D1, QLD9: outside Long drones LONG is off, even when its group is locked. Returns q, changed in place. */
+function longRule(q, cat) { if (!isLongCat(cat)) q[GI['lg.len']] = SB1_FILL[GI['lg.len']]; return q; }
 /** A fresh random sound inside the category; locked groups still come from the primary parent (D18). */
 function makeImmigrant(parents, st, rng) {
   const r = randomGenome(st.category, rng);
   if (parents && parents.length) {
     const locked = lockMask(st.locks), p = primaryOf(parents);
     for (let i = 0; i < NG; i++) if (locked[i]) r.q[i] = p.q[i];
-    r.q = canonical(r.q);
+    r.q = canonical(longRule(r.q, st.category));
   }
   return r;
 }
@@ -1732,7 +2034,7 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, archive = [], onSl
       if (ctx.cost + c > BREED_COST - RESERVE_COST) { ctx.costOut = true; break; } // the cost budget would be exceeded
       ctx.cost += c; ctx.left--; charged.add(code);
       if (!RENDER_CACHE.has(code)) ctx.renders++;
-      const r = renderCode(code);
+      const r = onSlot ? await renderCodeSliced(code) : renderCode(code);
       out.push({ code, r, origin, safe: !reasonIn(r, cat) && (!bans.length || minDist(r.features, bans) >= BAN_RADIUS) });
       if (onSlot) await yieldNow(); // yield between candidates, never inside a render
     }
@@ -1746,7 +2048,9 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, archive = [], onSl
   // New random) has no parents to stay near, so 12 candidates for 9 slots keep it inside A-D15's 1.5 s.
   // Immigrants are made first so heavy children (8 s drones) cannot spend the cost budget before any immigrant exists.
   let imms = slotKinds.includes('immigrant') ? await makeBatch(6, () => makeImmigrant(parents, st, rng), 'immigrant') : [];
-  let pool = await makeBatch(childOrigin === 'random' ? 12 : Math.min(16, 2 * childish), makeChildish, childOrigin);
+  // Long drones render a full 8 s excerpt per candidate, so they take A-D15's first remedy: a 1.5× child pool
+  const poolMul = isLongCat(cat) ? 1.5 : 2;
+  let pool = await makeBatch(childOrigin === 'random' ? 12 : Math.min(16, Math.round(poolMul * childish)), makeChildish, childOrigin);
   const placed = [], used = new Set(), picks = new Array(slotKinds.length).fill(null);
   const farEnough = c => !placed.length || minDist(c.r.features, placed) >= TILE_MIN_DIST;
   const take = (s, c, ok) => { picks[s] = { ...c, ok }; used.add(c); placed.push(c.r.features); };
@@ -1794,7 +2098,7 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, archive = [], onSl
     const locked = lockMask(st.locks), g = Float64Array.from(DEFAULT_GENOME.q, v => v / 65535);
     clampUnlocked(g, st.category, locked, mulberry32(DEFAULT_GENOME.seed));
     if (parents && parents.length) applyLocks(g, primaryOf(parents).q, locked);
-    return canonical(Uint16Array.from(g, quant));
+    return canonical(longRule(Uint16Array.from(g, quant), st.category));
   }
   let lastDefault = null;
   const lockedDefault = slot => {
@@ -2135,7 +2439,9 @@ function showNodeCard(n) {
       <button class="btn" data-a="code">Copy code</button>
       <button class="btn" data-a="wav">WAV</button>
       <button class="btn" data-a="inspect">Inspect</button>
-    </div>`;
+    </div>
+    <div class="lpslot"></div>`;
+  bindPlayer(card.querySelector('.lpslot'), n);
   card.hidden = false;
   const [nx, ny] = toScreen(n);
   const wrap = $('treeWrap').getBoundingClientRect(), cv = treeCanvas().getBoundingClientRect();
@@ -2146,7 +2452,7 @@ function showNodeCard(n) {
     const a = e.target.closest('[data-a]'); if (!a) return;
     const act = a.dataset.a;
     if (act === 'close') return showNodeCard(null);
-    if (act === 'play') playNode(n);
+    if (act === 'play') playFull(n);
     if (act === 'breed') { showNodeCard(null); breedFromNode(n); }
     if (act === 'open') { showNodeCard(null); openGeneration(n.birthGenId); }
     if (act === 'fav') { toggleFav(n); showNodeCard(n); }
@@ -2235,16 +2541,135 @@ function playBuffer(r, opts = {}) {
   if (S.ctx.state === 'suspended') S.ctx.resume();
   stopVoice();
   const len = opts.maxSec ? Math.min(r.len, Math.round(opts.maxSec * SR)) : r.len;
-  const buf = S.ctx.createBuffer(1, len, SR);
-  buf.copyToChannel(r.samples.subarray(0, len), 0);
+  let buf = opts.buffer;
+  if (!buf) { buf = S.ctx.createBuffer(1, len, SR); buf.copyToChannel(r.samples.subarray(0, len), 0); }
   const src = S.ctx.createBufferSource(), g = S.ctx.createGain();
   src.buffer = buf; src.connect(g); g.connect(S.master);
-  if (opts.maxSec && len < r.len) { const t = S.ctx.currentTime + len / SR; g.gain.setValueAtTime(1, t - 0.02); g.gain.linearRampToValueAtTime(0, t); }
-  const voice = { src, g };
+  // a long drone plays 3 dB down against listening fatigue (LD-D9); its samples are unchanged
+  const g0 = opts.trimDb ? dbToLin(opts.trimDb) : 1;
+  g.gain.value = g0;
+  // a long drone's 8 s excerpt has no fade of its own (LD-D7), so it gets the 20 ms playback fade too
+  if ((opts.maxSec && len < r.len) || (r.fullLen && len < r.fullLen && !opts.offset)) { const t = S.ctx.currentTime + len / SR; g.gain.setValueAtTime(g0, t - 0.02); g.gain.linearRampToValueAtTime(0, t); }
+  const offset = Math.max(0, Math.min(len / SR, opts.offset || 0));
+  const voice = { src, g, buf, offset, t0: S.ctx.currentTime, code: opts.code || null, opts };
   src.onended = () => { if (S.voice === voice) { S.voice = null; if (opts.onEnd) opts.onEnd(); } };
-  src.start();
+  src.start(0, offset);
   S.voice = voice;
   return voice;
+}
+/* ---------- long drones: Play full, seek, export (LD-D9, LD-D11) ---------- */
+const LONG_OF = new Map();
+function isLongCode(code) { let v = LONG_OF.get(code); if (v === undefined) { v = !!(activeMask(decode(code).q) & OPT_BIT.LONG); LONG_OF.set(code, v); } return v; }
+function fmtClock(sec) { sec = Math.max(0, Math.round(sec)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
+function longSecOf(code) { const { q } = decode(code); return mapGene(GI['lg.len'], q[GI['lg.len']] / 65535); }
+const LP = { code: null, rendering: null, raf: 0 };
+const WAVE_COLS = new Map(); // code → 256 min/max pairs of the full sound (2 KB each)
+function waveCols(res) {
+  const C = 256, cols = new Float32Array(2 * C), per = res.len / C;
+  for (let k = 0; k < C; k++) {
+    let mn = 0, mx = 0; for (let i = Math.floor(k * per), e = Math.floor((k + 1) * per); i < e; i++) { const v = res.samples[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    cols[2 * k] = mn; cols[2 * k + 1] = mx;
+  }
+  return cols;
+}
+/** The full sound of a long node, rendered on demand; progress goes to every player showing that node. */
+async function fullOf(n) {
+  if (LP.rendering !== n.code) { LP.rendering = n.code; lpRefresh(); }
+  const res = await renderFull(n.code, f => { if (LP.rendering === n.code) lpProgress(f); });
+  if (LP.rendering === n.code) LP.rendering = null;
+  if (res.late && !n.late) { n.late = res.late; saveUpgradedSoon(n); }
+  if (!WAVE_COLS.has(n.code)) WAVE_COLS.set(n.code, waveCols(res));
+  refreshGrid(); lpRefresh();
+  if (S.ins && S.ins.src === n) drawWave($('insWave'), S.ins.r, hueOf(n.code));
+  return res;
+}
+async function playFull(n, offset = 0) {
+  if (!n) return;
+  if (!isLongCode(n.code)) { S.playToken++; return playNode(n); }
+  if (!S.ctx) { toast('Click or press any key to enable sound first'); return; }
+  const token = ++S.playToken;
+  LP.code = n.code; LP.wantOffset = offset;
+  const full = await fullOf(n);
+  if (token !== S.playToken) return; // another sound started while rendering
+  const v = playBuffer(full, { trimDb: -3, offset: LP.wantOffset, code: n.code, onEnd: lpRefresh });
+  if (v) v.full = full;
+  lpTick();
+}
+/** Seek within the long sound that is playing, or start it there. */
+function seekFull(sec, rel = false) {
+  const v = S.voice;
+  const n = LP.code && [...S.nodes.values()].find(x => x.code === LP.code);
+  if (!n) return;
+  if (v && v.code === n.code && v.full) {
+    const now = v.offset + S.ctx.currentTime - v.t0, to = Math.max(0, Math.min(v.full.len / SR - 0.05, rel ? now + sec : sec));
+    playBuffer(v.full, { ...v.opts, buffer: v.buf, offset: to }).full = v.full;
+    lpTick();
+  } else if (LP.rendering === n.code) LP.wantOffset = Math.max(0, rel ? (LP.wantOffset || 0) + sec : sec);
+  else playFull(n, Math.max(0, rel ? sec : sec));
+}
+function lpPos() { const v = S.voice; return v && v.full && v.code === LP.code ? Math.min(v.full.len / SR, v.offset + S.ctx.currentTime - v.t0) : null; }
+function lpTick() {
+  cancelAnimationFrame(LP.raf);
+  const step = () => { lpRefreshTime(); if (lpPos() !== null) LP.raf = requestAnimationFrame(step); };
+  step();
+}
+function lpHtml(n) {
+  const sec = longSecOf(n.code);
+  return `<div class="lplayer" data-code="${esc(n.code)}" tabindex="-1" aria-label="Long drone player, ${fmtClock(sec)}">
+    <div class="row"><strong class="hint" style="color:var(--text)">Long drone · ${fmtClock(sec)}</strong><span class="lp-state hint" aria-live="polite"></span></div>
+    <div class="row">
+      <button class="btn small primary" data-lp="play" title="Render and play the whole sound (R on a long tile)">▶ Play full</button>
+      <button class="btn small" data-lp="stop" title="Stop (Esc)">■</button>
+      <button class="btn small" data-lp="s0" title="Play from the start">0</button>
+      <button class="btn small" data-lp="s10" title="Play from 10 s">10 s</button>
+      <button class="btn small" data-lp="s30" title="Play from 30 s"${sec > 30 ? '' : ' disabled'}>30 s</button>
+      <button class="btn small" data-lp="wav" title="Export the whole sound as WAV">WAV</button>
+    </div>
+    <div class="row"><input type="range" data-lp="seek" min="0" max="${sec}" step="0.1" value="0" aria-label="Seek (← → ±10 s)" title="Seek: ← and → move 10 s while the player has focus"><span class="lp-time">0:00 / ${fmtClock(sec)}</span></div>
+  </div>`;
+}
+function bindPlayer(box, n) {
+  if (!n || !isLongCode(n.code)) { box.hidden = true; box.innerHTML = ''; delete box.dataset.code; box.onclick = null; box.onkeydown = null; return; }
+  if (box.dataset.code !== n.code) { box.innerHTML = lpHtml(n); box.dataset.code = n.code; }
+  box.hidden = false;
+  box.onclick = e => {
+    const b = e.target.closest('[data-lp]'); if (!b) return;
+    LP.code = n.code;
+    const a = b.dataset.lp;
+    if (a === 'play') playFull(n);
+    else if (a === 'stop') stopAll();
+    else if (a === 's0') seekFull(0); else if (a === 's10') seekFull(10); else if (a === 's30') seekFull(30);
+    else if (a === 'wav') exportWav(n);
+  };
+  const seek = box.querySelector('[data-lp=seek]');
+  seek.oninput = () => { LP.code = n.code; LP.dragging = true; };
+  seek.onchange = () => { LP.dragging = false; seekFull(+seek.value); };
+  box.onkeydown = e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault(); e.stopPropagation(); LP.code = n.code;
+    seekFull(e.key === 'ArrowLeft' ? -10 : 10, true);
+  };
+  lpRefresh();
+}
+function lpBoxes() { return [...document.querySelectorAll('.lplayer')]; }
+function lpProgress(f) { for (const b of lpBoxes()) if (b.dataset.code === LP.rendering) b.querySelector('.lp-state').textContent = `rendering ${Math.round(100 * f)} %`; }
+function lpRefresh() {
+  for (const b of lpBoxes()) {
+    const code = b.dataset.code, n = [...S.nodes.values()].find(x => x.code === code);
+    const late = n && n.late ? `⚠ ${n.late.reason} from ${fmtClock(n.late.atSec)}` : '';
+    b.querySelector('.lp-state').textContent = LP.rendering === code ? 'rendering…' : late;
+    b.querySelector('.lp-state').className = 'lp-state ' + (late && LP.rendering !== code ? 'b-warn' : 'hint');
+  }
+  lpRefreshTime();
+}
+function lpRefreshTime() {
+  const pos = lpPos();
+  for (const b of lpBoxes()) {
+    const sec = longSecOf(b.dataset.code), mine = b.dataset.code === LP.code && pos !== null;
+    const seek = b.querySelector('[data-lp=seek]');
+    if (!LP.dragging && mine) seek.value = pos.toFixed(1);
+    b.querySelector('.lp-time').textContent = `${fmtClock(mine ? pos : +seek.value)} / ${fmtClock(sec)}`;
+  }
 }
 function playNode(n, opts) { if (!n) return; return playBuffer(audioOf(n), opts); }
 function playSlot(i, opts = {}) {
@@ -2279,9 +2704,9 @@ function copyText(s) {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).catch(fallback); else fallback();
   toast('Genome code copied');
 }
-function exportWav(n) {
+async function exportWav(n) {
   if (!n) return;
-  const r = audioOf(n);
+  const r = isLongCode(n.code) ? await fullOf(n) : audioOf(n); // a long drone exports its whole sound (LD-D11)
   download(new Blob([wavBytes(r.samples, r.len)], { type: 'audio/wav' }), `sound-breeder-${n.code.slice(4, 12)}.wav`);
 }
 function setStatus(s) { $('status').textContent = s; }
@@ -2330,8 +2755,19 @@ function drawWave(canvas, r, hue) {
   const x = canvas.getContext('2d'); x.clearRect(0, 0, w, h);
   if (!r) return;
   x.fillStyle = `hsl(${hue} 60% 65%)`;
+  const cols = r.fullLen && WAVE_COLS.get(r.code), mid0 = h / 2;
+  if (cols) { // after Play full: the whole sound, from its kept min/max columns (LD-D10)
+    const C = cols.length / 2;
+    for (let px = 0; px < w; px++) {
+      const a = Math.floor(px * C / w), b = Math.max(a + 1, Math.floor((px + 1) * C / w));
+      let mn = 0, mx = 0; for (let k = a; k < b; k++) { mn = Math.min(mn, cols[2 * k]); mx = Math.max(mx, cols[2 * k + 1]); }
+      const y0 = mid0 - mx / CEIL * mid0 * 0.95, y1 = mid0 - mn / CEIL * mid0 * 0.95;
+      x.fillRect(px, y0, 1, Math.max(1, y1 - y0));
+    }
+    r = { len: r.fullLen, fullLen: r.fullLen, samples: new Float32Array(0) };
+  }
   const per = Math.max(r.len, SR * 0.25) / w, mid = h / 2;
-  for (let px = 0; px < w; px++) {
+  for (let px = 0; px < w && !cols; px++) {
     const a = Math.floor(px * per), b = Math.min(r.len, Math.floor((px + 1) * per));
     if (a >= r.len) break;
     let mn = 0, mx = 0; for (let n = a; n < b; n++) { const v = r.samples[n]; if (v < mn) mn = v; if (v > mx) mx = v; }
@@ -2340,7 +2776,7 @@ function drawWave(canvas, r, hue) {
   }
   x.fillStyle = 'rgba(255,255,255,0.08)'; x.fillRect(0, mid, w, 1);
   x.fillStyle = 'rgba(233,230,245,0.55)'; x.font = `${11 * dpr}px system-ui, sans-serif`; x.textAlign = 'right'; x.textBaseline = 'top';
-  x.fillText((r.len / SR).toFixed(2) + ' s', w - 2 * dpr, 2 * dpr);
+  x.fillText(r.fullLen ? (r.len === r.fullLen ? fmtClock(r.len / SR) : `first 8 s of ${fmtClock(r.fullLen / SR)}`) : (r.len / SR).toFixed(2) + ' s', w - 2 * dpr, 2 * dpr);
 }
 function similarity(n) { return S.reference ? 100 * Math.exp(-fdist(featuresOf(n), S.reference.features) / FEATURE_MEDIAN) : null; }
 function roleOf(n, gen) {
@@ -2380,7 +2816,9 @@ function renderTile(i, full = true) {
   if (n.origin === 'edited') badges.push('<span title="Hand-edited">✎</span>');
   const why = reasonIn(r, st().category);
   if (why && ['import', 'edited', 'default'].includes(n.origin)) badges.push(`<span class="b-warn" title="Failed safety check: ${why}; played normalised and limited">⚠ ${why}</span>`);
-  if (r.len > PREVIEW_SEC * SR) badges.push(`<span class="b-prev" title="Hover plays a ${PREVIEW_SEC} s preview; Play, R and export use the full ${(r.len / SR).toFixed(1)} s">preview</span>`);
+  if (r.fullLen) badges.push(`<span class="b-long" title="Long drone: hover plays 3 s of its first 8 s; R or Play full renders all ${fmtClock(r.fullLen / SR)}">long ${fmtClock(r.fullLen / SR)}</span>`);
+  if (n.late) badges.push(`<span class="b-warn" title="A check failed after the first 8 s: ${n.late.reason}; played normalised and limited">⚠ ${n.late.reason} from ${fmtClock(n.late.atSec)}</span>`);
+  if (!r.fullLen && r.len > PREVIEW_SEC * SR) badges.push(`<span class="b-prev" title="Hover plays a ${PREVIEW_SEC} s preview; Play, R and export use the full ${(r.len / SR).toFixed(1)} s">preview</span>`);
   if (sim !== null) badges.push(`<span class="sim" title="Similarity to target">${sim.toFixed(0)}%</span>`);
   el.querySelector('.badges').innerHTML = badges.join('');
   const bp = el.querySelector('.b-pick'); bp.textContent = picked ? '✓ Picked' : 'Pick'; bp.classList.toggle('on', picked); bp.disabled = !!n.banned;
@@ -2391,9 +2829,10 @@ function renderTile(i, full = true) {
   el.setAttribute('aria-label', `Tile ${i + 1}: ${role || 'sound'}${picked ? ', picked' : ''}${stars ? `, ${stars} stars` : ''}${n.banned ? ', banned' : ''}${n.fav ? ', favourite' : ''}`);
   if (full) drawWave(canvas, r, n.hue);
 }
-function refreshGrid() { for (let i = 0; i < 9; i++) renderTile(i); refreshHeader(); }
-function focusSlot(i, move = true) { S.focus = i; if (move) tileEls[i].focus(); }
-function allLocked() { return st().locks.length === LOCK_GROUPS.length; }
+function refreshGrid() { for (let i = 0; i < 9; i++) renderTile(i); refreshHeader(); refreshPanelPlayer(); }
+function focusSlot(i, move = true) { S.focus = i; if (move) tileEls[i].focus(); refreshPanelPlayer(); }
+function refreshPanelPlayer() { bindPlayer($('panelLong'), S.gen && !S.pending ? nodeOf(S.gen.members[S.focus]) : null); }
+function allLocked() { return LOCK_GROUPS.every(l => st().locks.includes(l.id) || (l.id === 'LONG' && !isLongCat(st().category))); }
 function refreshHeader() {
   const g = S.gen;
   $('genLabel').textContent = `Gen ${g ? g.depth : 0}`;
@@ -2583,7 +3022,7 @@ function renderSettings() {
   document.querySelectorAll('#modeSeg button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === s.mode)));
   $('immig').checked = s.immigrant; $('nov').value = s.novelty || 0; $('novOut').textContent = (s.novelty || 0).toFixed(2); $('cat').value = s.category; $('vol').value = s.volume;
   if (S.master) S.master.gain.value = s.volume;
-  $('locks').innerHTML = LOCK_GROUPS.map(l => { const on = s.locks.includes(l.id); return `<button class="lock" aria-pressed="${on}" data-id="${l.id}" title="${on ? 'Unlock' : 'Lock'} ${l.label}: ${on ? 'it will evolve again' : 'children keep the primary parent\'s ' + l.label.toLowerCase()}">${LOCK_SVG(on)}<span>${l.label}</span><span class="lk-state">${on ? 'locked' : ''}</span></button>`; }).join('');
+  $('locks').innerHTML = LOCK_GROUPS.map(l => { const on = s.locks.includes(l.id); if (l.id === 'LONG' && !isLongCat(s.category)) return ''; return `<button class="lock" aria-pressed="${on}" data-id="${l.id}" title="${on ? 'Unlock' : 'Lock'} ${l.label}: ${on ? 'it will evolve again' : 'children keep the primary parent\'s ' + l.label.toLowerCase()}">${LOCK_SVG(on)}<span>${l.label}</span><span class="lk-state">${on ? 'locked' : ''}</span></button>`; }).join('');
   $('lockNote').textContent = allLocked() ? 'All groups locked: children will equal the parent' : s.locks.length ? `${s.locks.length} locked · copied from the primary parent` : '';
   refreshHeader();
 }
@@ -2607,7 +3046,7 @@ function initPanel() {
   $('bBreed').onclick = () => breed();
   $('bUndo').onclick = undo; $('bRedo').onclick = redo; $('bNew').onclick = newRandom;
   $('bPlayAll').onclick = () => { unlockAudio(); playAll(); };
-  $('bReplay').onclick = () => { unlockAudio(); S.playToken++; playSlot(S.focus); };
+  $('bReplay').onclick = () => { unlockAudio(); const n = S.gen && nodeOf(S.gen.members[S.focus]); if (n && isLongCode(n.code)) playFull(n); else { S.playToken++; playSlot(S.focus); } };
   $('bStop').onclick = stopAll;
   $('bHelp').onclick = toggleHelp; $('bHelpClose').onclick = toggleHelp;
   $('bCopyCode').onclick = () => copyText(nodeOf(S.gen.members[S.focus]).code);
@@ -2636,7 +3075,8 @@ async function loadCodeFromField() {
 async function exportFavZip() {
   const favs = [...S.nodes.values()].filter(n => n.fav);
   if (!favs.length) { toast('No favourites yet (press F on a tile)'); return; }
-  const files = favs.map((n, i) => { const r = audioOf(n); return { name: `fav-${String(i + 1).padStart(2, '0')}.wav`, data: wavBytes(r.samples, r.len) }; });
+  const files = [];
+  for (const [i, n] of favs.entries()) { const r = isLongCode(n.code) ? await fullOf(n) : audioOf(n); files.push({ name: `fav-${String(i + 1).padStart(2, '0')}.wav`, data: wavBytes(r.samples, r.len) }); }
   files.push({ name: 'codes.txt', data: new TextEncoder().encode(favs.map((n, i) => `fav-${String(i + 1).padStart(2, '0')}.wav\t${n.code}`).join('\n') + '\n') });
   download(makeZip(files), 'sound-breeder-favourites.zip');
 }
@@ -2669,7 +3109,7 @@ async function importLineage(j) {
 
 /* ---------- inspector (D24, A-D17) ---------- */
 let insT = 0;
-const MODULE_LABELS = { OSC1: 'Oscillator 1', OSC2: 'Oscillator 2', NOISE: 'Noise', FILTER: 'Filter', AMP: 'Amp envelope', PENV: 'Pitch envelope', DRIVE: 'Drive', SPACE: 'Comb and delay',
+const MODULE_LABELS = { LONG: 'Long drone', OSC1: 'Oscillator 1', OSC2: 'Oscillator 2', NOISE: 'Noise', FILTER: 'Filter', AMP: 'Amp envelope', PENV: 'Pitch envelope', DRIVE: 'Drive', SPACE: 'Comb and delay',
   LFO1: 'LFO 1', LFO2: 'LFO 2', GLOBAL: 'Length', EXCITER: 'Exciter', MODAL: 'Modal resonators', STRING: 'String', REPEAT: 'Repeater', FILTER2: 'Filter 2', FORMANT: 'Formant',
   COLOUR: 'Ring, shift, crush', REVERB: 'Reverb', MODSRC: 'Mod sources', MX1: 'Matrix 1', MX2: 'Matrix 2', MX3: 'Matrix 3', MX4: 'Matrix 4' };
 /** A module is shown collapsed with an "off" badge while it is bypassed. */
@@ -2714,6 +3154,7 @@ function openInspector(n) {
   };
   $('inspector').hidden = false;
   $('bInsKeep').disabled = true; $('bInsDiscard').disabled = true; $('insWarn').textContent = '';
+  bindPlayer($('insLong'), n);
   setTimeout(() => drawWave($('insWave'), S.ins.r, hueOf(n.code)), 0);
 }
 function renderDraft() {
@@ -2724,7 +3165,7 @@ function renderDraft() {
   $('insWarn').textContent = why ? `⚠ ${why} (still playable)` : '';
   drawWave($('insWave'), S.ins.r, hueOf(code));
 }
-function closeInspector() { $('inspector').hidden = true; S.ins = null; }
+function closeInspector() { $('inspector').hidden = true; S.ins = null; bindPlayer($('insLong'), null); }
 async function keepEdit() {
   const I = S.ins; if (!I || !I.dirty) return;
   if (S.busy) { toast('Wait for the current breed to finish'); return; }
@@ -2856,9 +3297,10 @@ async function switchSession(id) {
 const KEYMAP = [
   ['1 – 9', 'Play tile and focus it'], ['Shift + 1 – 9', 'Pick / unpick tile'], ['Enter', 'Pick focused tile'],
   ['S', 'Cycle stars on focused tile (0–3)'], ['X or right-click', 'Ban / unban'], ['F', 'Favourite'],
-  ['Space', 'Breed'], ['N', 'New random generation'], ['P', 'Play all'], ['R', 'Replay focused (or inspector draft)'],
+  ['Space', 'Breed'], ['N', 'New random generation'], ['P', 'Play all'], ['R', 'Replay focused (inspector draft; a long drone plays in full)'],
   ['Esc', 'Stop sound · close overlay · stop Autopilot'], ['Ctrl/Cmd + Z', 'Undo'], ['Ctrl/Cmd + Shift + Z, Ctrl + Y', 'Redo'],
   ['[  ]', 'Adventurousness −/+ 0.05'], ['M', 'Cycle crossover mode'], ['I', 'Immigrant on/off'], ['V', 'Novelty 0 / 0.25 / 0.5'],
+  ['← →', 'Long drone player: seek −/+ 10 s (while it has focus)'], ['0 · 10 s · 30 s', 'Long drone player: play from there'],
   ['T', 'Tree full screen'], ['E', 'Inspector'], ['?', 'This help'],
 ];
 function toggleHelp() {
@@ -2903,7 +3345,7 @@ function onKey(e) {
     case 'KeyF': toggleFav(n); break;
     case 'KeyN': newRandom(); break;
     case 'KeyP': playAll(); break;
-    case 'KeyR': if (S.ins) { renderDraft(); playBuffer(S.ins.r); } else { S.playToken++; playSlot(S.focus); } break;
+    case 'KeyR': if (S.ins) { renderDraft(); playBuffer(S.ins.r); } else if (n && isLongCode(n.code)) playFull(n); else { S.playToken++; playSlot(S.focus); } break;
     case 'BracketLeft': setSetting('adventurousness', Math.max(0, Math.round((st().adventurousness - 0.05) * 20) / 20)); break;
     case 'BracketRight': setSetting('adventurousness', Math.min(1, Math.round((st().adventurousness + 0.05) * 20) / 20)); break;
     case 'KeyM': cycleMode(); break;
@@ -2936,13 +3378,16 @@ window.__SB = Object.freeze({
     picks: S.gen ? [...S.gen.picks] : [], stars: S.gen ? { ...S.gen.stars } : {}, settings: S.session ? JSON.parse(JSON.stringify(st())) : null,
     busy: S.busy, lastBreed: { ...S.lastBreed }, readyAt: S.readyAt, nodeCount: S.nodes.size, genCount: S.gens.size, dbOk: DB.ok, sessionId: S.session && S.session.id,
     audioRunning: !!(S.ctx && S.ctx.state === 'running'), playing: !!S.voice, redo: S.redo.length,
-    playingSec: S.voice ? S.voice.src.buffer.duration : 0, renderer: 'main', fallbacks: S.lastBreed.fallbacks, aborts: S.lastBreed.aborts, cacheBytes,
+    playingSec: S.voice ? S.voice.src.buffer.duration : 0, renderer: 'main', fallbacks: S.lastBreed.fallbacks, aborts: S.lastBreed.aborts, cacheBytes, longBytes: longBytes(),
+    voiceOffset: S.voice ? S.voice.offset : null, voiceGain: S.voice ? S.voice.g.gain.value : null, voiceCode: S.voice ? S.voice.code : null, lpState: [...document.querySelectorAll('.lplayer .lp-state')].map(e => e.textContent),
   }),
   breed: () => breed(),
+  voiceHash: () => S.voice ? fnv1a(S.voice.buf.getChannelData(0)) : null,
+  full: async code => { const r = await renderFull(code); return { hash: fnv1a(r.samples.subarray(0, r.len)), len: r.len, late: r.late }; },
   setTestFlags: f => Object.assign(TEST_FLAGS, f),
   // test helpers (Playwright): pure engine functions and UI actions
-  engine: { fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
-  ui: { togglePick, cycleStars, toggleBan: id => toggleBan(nodeOf(id)), toggleFav: id => toggleFav(nodeOf(id)), undo, redo, newRandom, importCode, breedFromNode: id => breedFromNode(nodeOf(id)), openGeneration, importLineage, setSetting, nodes: () => [...S.nodes.values()].map(n => ({ ...n, features: undefined })), gens: () => [...S.gens.values()], treeView: () => ({ ...TV }), drawTree, fitTree, openInspector: id => openInspector(nodeOf(id)), keepEdit, runAutopilot, setReference: (code, name) => { const r = renderCode(code); S.reference = { name: name || 'reference', ...r }; renderRef(); refreshGrid(false); }, stopAutopilot: () => { S.ap.stop = true; }, syntheticTree: n => { const base = [...S.nodes.values()]; let prev = base.slice(-9); for (let i = 0; i < n; i++) { const p = prev[i % prev.length]; const nn = { id: uid('n'), sessionId: S.session.id, code: p.code, parents: [p.id], depth: p.depth + 1 + Math.floor(i / 400), origin: 'child', created: Date.now() + i }; S.nodes.set(nn.id, nn); placeNode(nn); if (i % 3 === 0) prev.push(nn); } drawTreeSoon(); } },
+  engine: { renderFull, longBytes, safetyExcerpt, renderGen, isLongCat, longRule, EXCERPT_LEN, LIM_LOOK, fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
+  ui: { playFull: id => playFull(nodeOf(id)), seekFull, exportWav: id => exportWav(nodeOf(id)), focusSlot, togglePick, cycleStars, toggleBan: id => toggleBan(nodeOf(id)), toggleFav: id => toggleFav(nodeOf(id)), undo, redo, newRandom, importCode, breedFromNode: id => breedFromNode(nodeOf(id)), openGeneration, importLineage, setSetting, nodes: () => [...S.nodes.values()].map(n => ({ ...n, features: undefined })), gens: () => [...S.gens.values()], treeView: () => ({ ...TV }), drawTree, fitTree, openInspector: id => openInspector(nodeOf(id)), keepEdit, runAutopilot, setReference: (code, name) => { const r = renderCode(code); S.reference = { name: name || 'reference', ...r }; renderRef(); refreshGrid(false); }, stopAutopilot: () => { S.ap.stop = true; }, syntheticTree: n => { const base = [...S.nodes.values()]; let prev = base.slice(-9); for (let i = 0; i < n; i++) { const p = prev[i % prev.length]; const nn = { id: uid('n'), sessionId: S.session.id, code: p.code, parents: [p.id], depth: p.depth + 1 + Math.floor(i / 400), origin: 'child', created: Date.now() + i }; S.nodes.set(nn.id, nn); placeNode(nn); if (i % 3 === 0) prev.push(nn); } drawTreeSoon(); } },
 });
 
 async function boot() {

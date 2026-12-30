@@ -871,3 +871,40 @@ Rejection works as now. *Reason:* step 6's trim and fade, and the padding, broke
   - **Suite:** 56 checks, 53 pass. The 3 failures are A-AC10, A-AC11 and A-AC13b, above. The 120 SB1 fixtures are still bit-identical.
   - **Long drones (user request, 2026-12-29):** drafted and critiqued, and the critique folded in, in `docs/proposals/long-drones.md`. Awaiting the user's answers to QLD1-QLD11; nothing built.
 - **2026-12-30** User approved the long-drone proposal with all defaults (QLD1-QLD11), merged here as 6.9; Stage B renumbered SB4. The user also asked for a "voice families" spec (fixes A-AC10); being drafted in `docs/proposals/voice-families.md`, then critique, then user approval. Building LD-MVP (single builder), starting with the SB2 fixture (LD-D12).
+- **2026-12-30** LD-MVP built (single builder) and reviewed; the review's fixes are included. `tests/long-drones.js` passes **13/14**.
+  - **Passing:** LD-AC1-6 and LD-AC8-13 (LD-AC3 also has a 10-breed repeat, LD-AC3b). The SB1 and SB2 fixtures are bit-exact. A2's seeded breeds are unchanged (9/9 grids identical to the A2 build).
+  - **LD-AC6 safety:** 100 % of excerpts are within ±1 dB of -18. The worst short-term window after 10 s is -15.9 dB. **Late ⚠ share: 12 % of full sounds (calibrated; regression bound ≤ 20 %).**
+  - **LD-AC8 memory:** heap growth 25 MB per full render; longBytes 8 MB.
+  - **LD-AC7 fails (open, needs the user):**
+    - a Long drones breed takes **2.7 s median and 3.5 s p95**, against targets of < 1 s and < 2 s;
+    - a 60 s full render takes **1.8 s**, against ≤ 1.5 s;
+    - the worst Play-full task is 51 ms, against ≤ 50 ms.
+
+    **Cause:** an 8 s excerpt with Drones' modules costs 200-400 ms to render and make safe, and a grid needs about 10 of them. The assumption in LD-D6, "costs the same as a Drones breed", was wrong: Drones sounds stop early, at about 2 s, while excerpts never do. For the same reason the cost budget does not bound real time here, and in AC1.8 Long drones breeds take 2-4 fallbacks, because the budget allows about 9 renders. COST.LONG = 0.3 is measured as cost and kept low on purpose: charging the true time would leave grids short.
+
+    **Options for the user:**
+    - (a) render excerpts in a pool of Web Workers (Blob URL, works from file://); expected 2-4× faster on multicore;
+    - (b) breed on a 4 s excerpt;
+    - (c) accept about 3 s for this category.
+  - **Deviations:**
+    - **No kept render state:** Play full re-renders from 0, so it also re-renders the first 8 s (LD-D6). The review suggests keeping the suspended generator for the 9 tiles shown; this is not done yet.
+    - **Slow layer:** p(t) is computed every 16-sample control block, not every 256 samples (smoother, cheap).
+    - **Bipolar LONG genes:** centre values snap to 0 (|v| < 1e-6), because the cubic curve maps code 32768 to 3e-15, not 0.
+    - **LD-AC4 test:** it zeroes both LFO depths. With LFOs left on, 1 of 50 sounds dropped 13 dB, from a stretched cutoff LFO sweep; that is movement, not the gate. Capping LFO depth in Long drones is left open.
+    - **Rendering form:** the renderer is a generator (`renderGen`). One-shot renders use a plain copy compiled from the same source (RENDER_PLAIN), because the generator form is about 20 % slower.
+    - **Breed rendering:** breeds render long excerpts in ~15 ms slices (`renderCodeSliced`).
+    - **Crossover:** without a long parent, crossover skips the LONG genes, so seeded streams are unchanged.
+    - **Full renders:** they are serialised.
+    - **Tile waveform:** after Play full, a tile keeps 256 min/max columns of the full sound (WAVE_COLS, in memory only).
+    - **Long drones pool:** 1.5× child slots (A-D15's first remedy).
+  - **Main suite:** A-AC1, AC1.3, A-AC3 and A-AC8 were updated for LD: 106 genes, 25 modules, 16 lock groups; 8 s excerpt cap; `SB4-` is "newer"; long hover is ≤ 3 s. The main suite passes 52/56. Failing: A-AC10, A-AC11 and A-AC13b (open since A2), and AC1.8, which fails on Long drones time and fallbacks (same cause as LD-AC7).
+  - **Still open:**
+    - uncached long excerpts render synchronously (200-400 ms) when the inspector edits one or the tree plays one;
+    - LD-AC7 measures `renderFull`, not the whole `playFull` path;
+    - LD-AC14 is a manual check by the user.
+- **2026-12-30** Voice families: critiqued (`docs/proposals/voice-families.md` §8). The critique blocks approving VF-D1-VF-D9 as they stand. Revised plan:
+  1. approve VF-AC7 alone (paired) and the frozen SB1 baseline;
+  2. run a test-only spike comparing families with a sparse "source simplex";
+  3. take grid-target questions to the user with the data.
+
+  Awaiting the user's approval. Nothing built.
