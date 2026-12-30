@@ -754,6 +754,65 @@ Rejection works as now. *Reason:* step 6's trim and fade, and the padding, broke
 - **QLD10. Wait:** a ~1 s "rendering…" wait before Play full is acceptable in the MVP? *Default: yes.*
 - **QLD11. Sustain:** long drones hold to their full length by default (gate = length − release), with no gene for it? *Default: yes.*
 
+### 6.10 UI polish: approved
+Status: **approved by the user on 2026-12-30 (defaults QUI1-QUI3).** The source is `docs/proposals/ui-polish.md`; its §4 revisions are binding.
+- **UI-D1 Depth:**
+  - panels and tiles get soft shadows, a 1 px inner highlight and a sheen as a background image under the content;
+  - the page background gets two faint accent glows;
+  - the header gets a gradient, a shadow and an accent bottom rule.
+- **UI-D2 Accents:**
+  - the logo gets a gradient, and section headings an accent bar;
+  - the primary button and the selected segment get gradients *darker* than the accent (white text ≥ 4.5:1);
+  - locked groups get a gold inner ring.
+- **UI-D3 Tiles:**
+  - the border stays 2 px;
+  - hover lifts the tile 1 px with a neutral ring (no lift under reduced motion);
+  - picked gets an accent glow, which a playing parent keeps;
+  - playing gets a halo;
+  - banned stays dimmed, with no shadow.
+- **UI-D4 Waveforms:**
+  - a hue gradient fills one path, with a soft glow;
+  - the length label sits on a dark backing;
+  - the full-length (WAVE_COLS) path and `fmtClock` are kept.
+- **UI-D5 Tree:** a dot grid drawn in world coordinates, culled to the view.
+- **UI-D6:** shades are alpha or `color-mix()` over the palette variables. The named tokens are listed in CLAUDE.md. `kbd` text is `#b3aecf`, and danger text `#e07a8a` (this fixes a 4.11:1 contrast failure from before).
+- **UI-AC1-AC5** as in the proposal:
+  - screenshots;
+  - contrast ≥ 4.5:1 for DOM text and for canvas labels (pixel-sampled);
+  - reduced motion;
+  - `drawWave` ≤ 2 ms median at DPR 2, and AC3.4;
+  - the full suite and AC4.7.
+
+### 6.11 Extended drones (SB4): approved
+Status: **approved by the user on 2026-12-30 (defaults QED1-QED4: 90 and 120 s; a separate category; prefixes in build order; breed speed kept for now).** The source is `docs/proposals/extended-drones.md`; its §5 revisions are binding.
+- **ED-D1 The category:** "Extended drones" = the Long drones ranges + `lg.ext` on. Everywhere else ext is off, and the category beats locks.
+- **ED-D2 The gene:** `lg.ext` (gene 106) has a `dz` curve: off, then 90 or 120 s, overriding `lg.len`'s length. One `longLenOf(q)` is used everywhere the length is read.
+- **ED-D3 Codec, SB4 = SB3 + a trailing gene 106:**
+  - count 107; bit 15 is required (otherwise "damaged");
+  - ext off ⇒ the code is written as SB3;
+  - `canonical()` resets 106 when LONG or ext is off;
+  - prefixes are assigned in build order: the deferred long genes (6.9.5) take the next prefix, then Stage B.
+- **ED-D4 Rendering and safety:** the same render and streaming safety as Long drones. A 120 s sound takes about 4 s; the copy into the AudioBuffer, `waveCols` and `wavBytes` are sliced. The LFO depth cap for Extended is amp and cutoff depth ≤ 0.6.
+- **ED-D5 Memory:**
+  - `LONG_CACHE` holds a 48 MB byte budget and evicts before it allocates;
+  - growth is ≤ 55 MB per 120 s render;
+  - the favourites ZIP is built incrementally, with a warning above 4 long sounds.
+- **ED-D6 UI:**
+  - the label reads "long 2:00";
+  - 60 s and 90 s buttons appear only below len − 10 s;
+  - Shift+←/→ moves ±30 s, inside the player only;
+  - progress shows an estimate.
+- **ED-AC1-AC7** as in the proposal and §5:
+  - codec, canonical form and downgrade;
+  - determinism and the prefix;
+  - safety with the sweep and a calibrated late share;
+  - length and gate;
+  - performance of the whole Play-full and export path, and memory;
+  - categories, locks and seeded streams;
+  - UI.
+
+  An SB3 fixture is recorded first.
+
 ## 7. Decision log
 - **2026-12-29** Spec drafted from `docs/BRIEF.md`: scope M1-M5 (Autopilot simplified to feature distance), M6 deferred; decisions D1-D30 proposed. `FEATURE_MEDIAN` to be calibrated and recorded here by the M1 builder.
 - **2026-12-29** Critique pass folded in: hard render budgets and capped loops (D14, D17, AC1.8); no tile-distance check against carried-over parents; user codes never rejected (D9); determinism reworded to same-engine bit-exact (D2); compressor removed from live output (D10); autopilot undo via `undoTo` (D20); safer Anything baseline and 8 kHz piercing limit (D7, D9); early render stop (D1); lock > category precedence; scope trimmed (session rename/delete, ancestor-only export); AC1.5, AC2.5, AC3.4 and AC4.3 made testable. Q2 and Q5 decided without the user; Q7 added.
@@ -908,3 +967,4 @@ Rejection works as now. *Reason:* step 6's trim and fade, and the padding, broke
   3. take grid-target questions to the user with the data.
 
   Awaiting the user's approval. Nothing built.
+- **2026-12-30** User approved UI polish (6.10) and Extended drones (6.11) with all defaults. Build order: UI polish, then Extended drones, one builder at a time.

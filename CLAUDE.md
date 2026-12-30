@@ -22,6 +22,7 @@
 
 ## Visual rules
 - Dark theme. Background `#14121f`, panels `#1d1a2e`, raised `#262238`, borders `#332e4a`, text `#e9e6f5`, muted text `#9a94b8`, accent purple `#7c5cd6` (from the brief), accent hover `#9479e6`. Danger/ban `#d65c6f`, favourite/star `#e6b84a`.
+- Shading uses alpha or `color-mix()` over these colours (shadows, highlights, accent glows); no new hues. Named derived tokens: primary gradient `#6a4bc7`, primary hover `#5f43b8`, `kbd` text `#b3aecf`, danger text `#e07a8a`.
 - System font stack (`system-ui, -apple-system, Segoe UI, Roboto, sans-serif`); monospace for genome codes.
 - 8 px spacing grid; 10 px corner radius on tiles and panels, 6 px on controls.
 - Tile colour comes from the genome (hue from timbre genes), shown as a tint and waveform colour, never as the only carrier of state: picked, starred, banned, favourite and locked states each also have an icon or label.

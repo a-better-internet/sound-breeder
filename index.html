@@ -10,6 +10,10 @@
   --bg:#14121f; --panel:#1d1a2e; --raised:#262238; --border:#332e4a;
   --text:#e9e6f5; --muted:#9a94b8; --accent:#7c5cd6; --accent-h:#9479e6;
   --danger:#d65c6f; --gold:#e6b84a;
+  /* derived tokens (CLAUDE.md, UI-D6) */
+  --danger-t:#e07a8a; --kbd-t:#b3aecf; --primary-lo:#6a4bc7; --primary-hov:#5f43b8;
+  --hl:inset 0 1px 0 rgba(255,255,255,.05); --shadow:var(--hl), 0 6px 20px rgba(0,0,0,.35);
+  --sheen:linear-gradient(180deg, rgba(255,255,255,.035), transparent 45%, rgba(0,0,0,.12));
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 *{box-sizing:border-box}
@@ -56,10 +60,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:m
 .tile.pending{cursor:progress}
 .tile-top{display:flex;align-items:center;gap:6px;font-size:12px;min-height:20px}
 .num{font:600 12px var(--mono);background:rgba(0,0,0,.3);border-radius:4px;padding:0 6px}
-.role{color:var(--muted);text-transform:uppercase;font-size:10px;letter-spacing:.6px}
+.role{color:var(--kbd-t);text-transform:uppercase;font-size:10px;letter-spacing:.6px}
 .badges{margin-left:auto;display:flex;gap:6px;font-size:12px}
 .b-picked{color:#fff;background:var(--accent);border-radius:4px;padding:0 6px;font-size:11px;font-weight:600}
-.b-banned{color:var(--danger);font-weight:600;font-size:11px}
+.b-banned{color:var(--danger-t);font-weight:600;font-size:11px}
 .b-favd{color:var(--gold)}
 .b-warn{color:var(--gold);font-size:11px}
 .sim{font:600 11px var(--mono);color:var(--text);background:rgba(0,0,0,.35);border-radius:4px;padding:0 5px}
@@ -68,7 +72,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:m
 .tile-bot .btn{padding:2px 7px;font-size:12px}
 .tile-bot .b-star{letter-spacing:1px;color:var(--gold)}
 .tile-bot .b-fav.on{color:var(--gold)}
-.tile-bot .b-ban.on{color:var(--danger);border-color:var(--danger)}
+.tile-bot .b-ban.on{color:var(--danger-t);border-color:var(--danger)}
 .tile-bot .b-code{margin-left:auto}
 .tile .spin{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
 /* panel */
@@ -93,7 +97,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:m
 .fav .dot{width:10px;height:10px;border-radius:50%;flex:none}
 .fav .lbl{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .codebox{font:12px var(--mono);width:100%}
-.err{color:var(--danger);font-size:12px;min-height:0}
+.err{color:var(--danger-t);font-size:12px;min-height:0}
 .btnrow{display:flex;gap:6px;flex-wrap:wrap}
 .target{display:flex;align-items:center;gap:8px;background:var(--raised);border:1px dashed var(--border);border-radius:6px;padding:6px 8px;font-size:12px}
 .target canvas{flex:1;height:28px;min-width:0}
@@ -141,7 +145,40 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 #banner{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:60;background:var(--accent);color:#fff;border-radius:10px;padding:8px 16px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.4);pointer-events:none}
 #toast{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:70;background:#0d0b16;border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;opacity:0;transition:opacity .15s;pointer-events:none}
 #toast.show{opacity:1}
-@media (prefers-reduced-motion: reduce){*{transition:none !important;animation:none !important}}
+/* ---- UI polish (SPEC 6.10): shading is alpha over the palette ---- */
+html,body{background:radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%),
+  radial-gradient(900px 500px at 110% 110%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%), var(--bg)}
+header{background:linear-gradient(180deg, color-mix(in srgb, var(--panel) 85%, var(--accent) 6%), var(--panel));border-bottom:1px solid transparent;
+  border-image:linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 20%, transparent) 40%, var(--border) 70%) 1;box-shadow:0 4px 18px rgba(0,0,0,.35);position:relative;z-index:2}
+h1{font-weight:700;letter-spacing:.3px}
+h1 span{background:linear-gradient(90deg, var(--accent-h), color-mix(in srgb, var(--accent-h) 55%, #fff));-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{display:flex;align-items:center;gap:8px}
+h2::before{content:"";width:3px;height:12px;border-radius:2px;background:linear-gradient(var(--accent-h), var(--accent));flex:none}
+kbd{color:var(--kbd-t)}
+.gen{background-image:var(--sheen);box-shadow:var(--hl)}
+.btn{background-image:var(--sheen);box-shadow:var(--hl), 0 1px 2px rgba(0,0,0,.3)}
+.btn:hover:not(:disabled){background-color:color-mix(in srgb, var(--raised) 88%, var(--accent-h))}
+.btn.primary{background:linear-gradient(180deg, var(--accent), var(--primary-lo));border-color:var(--accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent)}
+.btn.primary:hover:not(:disabled){background:linear-gradient(180deg, var(--primary-lo), var(--primary-hov));box-shadow:inset 0 1px 0 rgba(255,255,255,.16), 0 4px 20px color-mix(in srgb, var(--accent) 55%, transparent)}
+#panel,#treeWrap{background:linear-gradient(180deg, rgba(255,255,255,.025), transparent 120px), var(--panel);box-shadow:var(--shadow)}
+.tile{background:var(--sheen), linear-gradient(var(--tint, transparent), var(--tint, transparent)), var(--raised);box-shadow:var(--shadow);transition:border-color .12s,box-shadow .12s,transform .12s}
+.tile:hover{transform:translateY(-1px);border-color:color-mix(in srgb, var(--border) 55%, var(--text));box-shadow:var(--hl), 0 10px 26px rgba(0,0,0,.45)}
+.tile.picked{border-color:var(--accent-h);box-shadow:0 0 0 2px color-mix(in srgb, var(--accent-h) 40%, transparent), 0 0 18px color-mix(in srgb, var(--accent) 40%, transparent)}
+.tile.playing .wave{filter:none}
+.tile.playing{box-shadow:0 0 0 1px rgba(233,230,245,.3), 0 0 22px color-mix(in srgb, var(--accent-h) 45%, transparent)}
+.tile.picked.playing{box-shadow:0 0 0 2px color-mix(in srgb, var(--accent-h) 40%, transparent), 0 0 26px color-mix(in srgb, var(--accent-h) 55%, transparent)}
+.tile.banned{box-shadow:none}
+.num{box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+.seg{box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.seg button{background-image:var(--sheen)}
+.seg button[aria-checked=true]{background:linear-gradient(180deg, var(--accent), var(--primary-lo));box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
+.lock{background-image:var(--sheen)}
+.lock[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--gold) 30%, transparent)}
+.b-long{background:color-mix(in srgb, var(--accent) 18%, transparent)}
+.lplayer{background:linear-gradient(180deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent), var(--raised);border-color:color-mix(in srgb, var(--border) 60%, var(--accent))}
+.card,.drawer{box-shadow:0 18px 48px rgba(0,0,0,.6), 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent)}
+.fav{background-image:var(--sheen)}
+@media (prefers-reduced-motion: reduce){*{transition:none !important;animation:none !important} .tile:hover{transform:none}}
 </style>
 </head>
 <body>
@@ -233,7 +270,7 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
       <button id="bFit" class="btn small" title="Fit the whole tree">Fit</button>
       <label class="check hint"><input type="checkbox" id="follow" checked> Follow latest</label>
       <button id="bTreeFull" class="btn small" title="Full screen (T)">Full screen</button>
-      <span class="legend"><b style="color:var(--gold)">★</b> favourite · <b style="color:var(--danger)">✕</b> banned · ✎ edited · ○ immigrant · A autopilot · <b style="color:var(--accent-h)">━</b> path to current grid</span>
+      <span class="legend"><b style="color:var(--gold)">★</b> favourite · <b style="color:var(--danger-t)">✕</b> banned · ✎ edited · ○ immigrant · A autopilot · <b style="color:var(--accent-h)">━</b> path to current grid</span>
     </div>
     <canvas id="tree" aria-label="Family tree canvas: click a node to play it"></canvas>
     <div id="treeTip" class="tip" hidden></div>
@@ -2366,6 +2403,11 @@ function drawTree() {
   const { path, recent, current } = treeContext();
   const s = TV.scale, ox = TV.ox, oy = TV.oy, W = TV.w, H = TV.h;
   const vis = (sx, sy) => sx > -20 && sx < W + 20 && sy > -20 && sy < H + 20;
+  // dot grid in tree coordinates, so it pans and zooms with the tree (UI-D5); culled to the view, coarser when zoomed out
+  { let step = 24 * s; while (step < 12) step *= 2;
+    const x0 = ((ox % step) + step) % step, y0 = ((oy % step) + step) % step;
+    x.fillStyle = 'rgba(154,148,184,0.10)';
+    for (let gy = y0; gy < H; gy += step) for (let gx = x0; gx < W; gx += step) x.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5); }
   // row labels
   x.fillStyle = '#8f89ad'; x.font = '10px system-ui, sans-serif'; x.textBaseline = 'middle';
   const b = treeBounds();
@@ -2748,35 +2790,51 @@ function buildGrid() {
   }
   new ResizeObserver(() => refreshGrid()).observe(grid);
 }
+/**
+ * Waveform: one filled min/max path in the sound's hue, brightest at the centre line, with a soft glow (UI-D4).
+ * After Play full, a long drone draws from its kept full-length columns (LD-D10).
+ */
 function drawWave(canvas, r, hue) {
   const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(rect.width * dpr)), h = Math.max(1, Math.round(rect.height * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const x = canvas.getContext('2d'); x.clearRect(0, 0, w, h);
   if (!r) return;
-  x.fillStyle = `hsl(${hue} 60% 65%)`;
-  const cols = r.fullLen && WAVE_COLS.get(r.code), mid0 = h / 2;
-  if (cols) { // after Play full: the whole sound, from its kept min/max columns (LD-D10)
+  const mid = h / 2, k = mid * 0.92 / CEIL, top = new Float32Array(w), bot = new Float32Array(w);
+  const cols = r.fullLen && WAVE_COLS.get(r.code);
+  let n = 0;
+  if (cols) {
     const C = cols.length / 2;
-    for (let px = 0; px < w; px++) {
+    for (let px = 0; px < w; px++, n++) {
       const a = Math.floor(px * C / w), b = Math.max(a + 1, Math.floor((px + 1) * C / w));
-      let mn = 0, mx = 0; for (let k = a; k < b; k++) { mn = Math.min(mn, cols[2 * k]); mx = Math.max(mx, cols[2 * k + 1]); }
-      const y0 = mid0 - mx / CEIL * mid0 * 0.95, y1 = mid0 - mn / CEIL * mid0 * 0.95;
-      x.fillRect(px, y0, 1, Math.max(1, y1 - y0));
+      let mn = 0, mx = 0; for (let j = a; j < b; j++) { mn = Math.min(mn, cols[2 * j]); mx = Math.max(mx, cols[2 * j + 1]); }
+      top[px] = mid - mx * k; bot[px] = mid - mn * k;
     }
-    r = { len: r.fullLen, fullLen: r.fullLen, samples: new Float32Array(0) };
+  } else {
+    const per = Math.max(r.len, SR * 0.25) / w;
+    for (let px = 0; px < w; px++) {
+      const a = Math.floor(px * per), b = Math.min(r.len, Math.floor((px + 1) * per));
+      if (a >= r.len) break;
+      let mn = 0, mx = 0; for (let j = a; j < b; j++) { const v = r.samples[j]; if (v < mn) mn = v; if (v > mx) mx = v; }
+      top[px] = mid - mx * k; bot[px] = mid - mn * k; n++;
+    }
   }
-  const per = Math.max(r.len, SR * 0.25) / w, mid = h / 2;
-  for (let px = 0; px < w && !cols; px++) {
-    const a = Math.floor(px * per), b = Math.min(r.len, Math.floor((px + 1) * per));
-    if (a >= r.len) break;
-    let mn = 0, mx = 0; for (let n = a; n < b; n++) { const v = r.samples[n]; if (v < mn) mn = v; if (v > mx) mx = v; }
-    const y0 = mid - mx / CEIL * mid * 0.95, y1 = mid - mn / CEIL * mid * 0.95;
-    x.fillRect(px, y0, 1, Math.max(1, y1 - y0));
+  if (n) {
+    const g = x.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, `hsl(${hue} 70% 58% / .4)`); g.addColorStop(0.5, `hsl(${hue} 85% 76%)`); g.addColorStop(1, `hsl(${hue} 70% 58% / .4)`);
+    x.beginPath(); x.moveTo(0, Math.min(top[0], mid - 0.5));
+    for (let px = 0; px < n; px++) x.lineTo(px, Math.min(top[px], mid - 0.5));
+    for (let px = n - 1; px >= 0; px--) x.lineTo(px, Math.max(bot[px], mid + 0.5));
+    x.closePath();
+    x.shadowColor = `hsl(${hue} 80% 60% / .55)`; x.shadowBlur = 6 * dpr; x.fillStyle = g; x.fill(); x.shadowBlur = 0;
   }
   x.fillStyle = 'rgba(255,255,255,0.08)'; x.fillRect(0, mid, w, 1);
-  x.fillStyle = 'rgba(233,230,245,0.55)'; x.font = `${11 * dpr}px system-ui, sans-serif`; x.textAlign = 'right'; x.textBaseline = 'top';
-  x.fillText(r.fullLen ? (r.len === r.fullLen ? fmtClock(r.len / SR) : `first 8 s of ${fmtClock(r.fullLen / SR)}`) : (r.len / SR).toFixed(2) + ' s', w - 2 * dpr, 2 * dpr);
+  // the length label sits on a dark backing so it stays readable over a loud waveform (UI-AC2)
+  const L = cols || r.fullLen ? (r.fullLen && (cols || r.len === r.fullLen) ? fmtClock(r.fullLen / SR) : `first 8 s of ${fmtClock(r.fullLen / SR)}`) : (r.len / SR).toFixed(2) + ' s';
+  x.font = `${11 * dpr}px system-ui, sans-serif`; x.textBaseline = 'top';
+  const tw = x.measureText(L).width, pad = 4 * dpr;
+  x.fillStyle = 'rgba(13,11,22,0.72)'; x.fillRect(w - tw - 2 * pad, 0, tw + 2 * pad, 15 * dpr);
+  x.fillStyle = '#e9e6f5'; x.textAlign = 'right'; x.fillText(L, w - pad, 2 * dpr);
 }
 function similarity(n) { return S.reference ? 100 * Math.exp(-fdist(featuresOf(n), S.reference.features) / FEATURE_MEDIAN) : null; }
 function roleOf(n, gen) {
@@ -2793,7 +2851,7 @@ function renderTile(i, full = true) {
   if (!n) {
     el.className = 'tile pending';
     el.querySelector('.role').textContent = ''; el.querySelector('.badges').innerHTML = '';
-    el.style.background = ''; drawWave(canvas, null);
+    el.style.removeProperty('--tint'); drawWave(canvas, null);
     if (!spin) { spin = document.createElement('div'); spin.className = 'spin'; spin.textContent = 'rendering…'; el.appendChild(spin); }
     el.setAttribute('aria-label', `Tile ${i + 1}: rendering`);
     return;
@@ -2805,7 +2863,7 @@ function renderTile(i, full = true) {
   if (n.hue === undefined) n.hue = hueOf(n.code);
   const r = audioOf(n);
   el.className = 'tile' + (picked ? ' picked' : '') + (n.banned ? ' banned' : '');
-  el.style.background = `linear-gradient(hsl(${n.hue} 60% 50% / 0.14), hsl(${n.hue} 60% 50% / 0.14)), var(--raised)`;
+  el.style.setProperty('--tint', `hsl(${n.hue} 60% 50% / 0.14)`); // the sheen and depth come from CSS (UI-D1)
   const role = S.pending || !gen ? '' : roleOf(n, gen);
   el.querySelector('.role').textContent = role;
   const sim = similarity(n);
