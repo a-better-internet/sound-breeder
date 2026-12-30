@@ -1,6 +1,6 @@
 # Proposal: Long drones (up to 60 s)
 
-Status: **draft, revised after one read-only critique; not approved.** It does not change SPEC.md yet. Workflow (CLAUDE.md): user approval, then these decisions are merged into SPEC.md as a new section. Written against SPEC.md §6 (A1 built, A2 in progress) and `index.html` sections 1-6. The proposal is split into an **LD-MVP** (§3-§4) and a **Later** section (§5).
+Status: **approved 2026-12-30 (all defaults); merged into SPEC.md as section 6.9, which wins where they differ.** It does not change SPEC.md yet. Workflow (CLAUDE.md): user approval, then these decisions are merged into SPEC.md as a new section. Written against SPEC.md §6 (A1 built, A2 in progress) and `index.html` sections 1-6. The proposal is split into an **LD-MVP** (§3-§4) and a **Later** section (§5).
 
 ## 0. Questioning the idea first
 - **Is 60 s needed, or is a loop enough?** An 8 s drone with a crossfaded loop point plays forever, but it repeats audibly. What 60 s adds is *change over time*: a pad that opens, an FM tone that thickens, a swell. That is worth building. A loop export stays a cheap later extra.
