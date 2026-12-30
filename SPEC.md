@@ -258,7 +258,7 @@ Honest limit: no synth covers "all sounds". Speech, recorded material, music and
 | **A1** | 100-gene genome and modules (6.3), SB2 code, SB1 fixture and mapping, safety v2, categories v2, cost-budgeted D14 loop | main thread |
 | **A2** | Features v2, pool-based grid selection, novelty search, recalibrated thresholds | main thread |
 | **A3** | Web Worker rendering, **only if** the A-D15 budget is missed after A2 | workers + fallback |
-| **B** | M6 Grow: lanes-and-chains SB4 genome (renumbered from SB3, QLD3), innovation-id crossover, structural mutation, limits (6.5); approved later | as A |
+| **B** | M6 Grow: lanes-and-chains SB6 genome (renumbered from SB3 by QLD3, then by ED-D3), innovation-id crossover, structural mutation, limits (6.5); approved later | as A |
 
 Deferred: stereo, oversampling (ring, shifter and crush alias by design), wavetables, granular, sample playback, MIDI, sequences. In B: free graphs with feedback between modules, structural editing in the inspector, code compression.
 
@@ -460,10 +460,10 @@ If the budget is still missed after A2:
 - **A-AC17 [A1, manual, open]** The user hears recognisable members of each new category, and nothing is uncomfortable at default volume.
 
 ### 6.5 Stage B decisions (M6 Grow; approval deferred)
-*Renumbered 2026-12-30 (QLD3):* Stage B's code is **SB4**. It must contain the LONG module (6.9) and convert every SB3 code exactly.
+*Renumbered 2026-12-30 (QLD3), again by ED-D3 (QED3, prefixes in build order):* Extended drones took SB4 and the deferred long genes (6.9.5) take SB5, so Stage B's code is **SB6**. It must contain the LONG module and `lg.ext` (6.9, 6.11) and convert every SB3 and SB4 code exactly.
 
 
-**B-D1. Representation: core + lanes + mods (not a free graph).** An SB4 genome has:
+**B-D1. Representation: core + lanes + mods (not a free graph).** An SB6 genome has:
 - a fixed **core**: root pitch, amp env (5), pitch env (3), repeater (6), gl.maxLen and seed. Locks, categories and features rely on one pitch, envelope and event pattern.
 - **1-4 lanes**: each lane is 1-2 sources followed by an ordered chain of 0-6 processors. A lane has a level and a combine mode: sum, ring (× lane 1), or FM (its audio phase-modulates lane 1's first OSC, with an index gene).
 - a **master chain** of 0-4 processors.
@@ -482,13 +482,13 @@ Each module instance has a 32-bit **innovation id**: the high 16 bits are a rand
 | 15 LFO · 16 MODENV · 17 RAND · 18 CHAOS | mod source | rate, shape / attack, decay / rate / rate |
 Unknown type ids fail with "Made by a newer Sound Breeder (module N)".
 
-**B-D3. SB4 code and conversion.**
-- **Layout:** `SB4-<base64url>`: library version, core genes, seed, lanes, master, mod sources, connections. Each module is written as type (1 byte) · id (4) · gene count (1) · uint16 genes. CRC-32 at the end. Typical length 250-450 characters, at most ~900.
+**B-D3. SB6 code and conversion.**
+- **Layout:** `SB6-<base64url>`: library version, core genes, seed, lanes, master, mod sources, connections. Each module is written as type (1 byte) · id (4) · gene count (1) · uint16 genes. CRC-32 at the end. Typical length 250-450 characters, at most ~900.
 - **Old codes:** SB1 and SB2 decode and render with the SB2 renderer, bit-exact.
 - **Conversion:** `sb2ToSb3()` converts an SB2 parent only when it is bred with Grow on. Carried-over parents keep their SB2 codes.
-- **Target: exact conversion.** The SB4 renderer gives the canonical SB2-shaped structure the same per-sample operation order, so toggling Grow does not move children away from their parents. If exactness proves infeasible, conversion must stay within 0.02·M (¼ of TILE_MIN_DIST) for 200 SB2 fixtures; this is decided at B approval.
+- **Target: exact conversion.** The SB6 renderer gives the canonical SB2-shaped structure the same per-sample operation order, so toggling Grow does not move children away from their parents. If exactness proves infeasible, conversion must stay within 0.02·M (¼ of TILE_MIN_DIST) for 200 SB2 fixtures; this is decided at B approval.
 
-**B-D4. Crossover (supersedes D16 for SB4).**
+**B-D4. Crossover (supersedes D16 for SB6).**
 - **Alignment:** module instances of all parents are aligned by innovation id and type (same id, different type = disjoint).
 - **Skeleton:** the child takes the primary parent's lanes, order and connections (D15).
 - **Matched instances** mix by mode: Uniform per gene, Module per instance, Blend interpolated.
@@ -511,7 +511,7 @@ New modules start gentle: mix 0.15-0.4, genes inside the category ranges. D17 ge
 
 **B-D6. Limits and cost.**
 - **Limits:** ≤ 4 lanes, ≤ 2 sources per lane, ≤ 6 processors per lane, ≤ 4 master processors, ≤ 20 modules, ≤ 2 resonators, ≤ 1 reverb, ≤ 4 mod sources, ≤ 8 connections. An operator that would break a limit is skipped.
-- **Cost:** machine-made candidates whose A-D11 cost estimate exceeds the 300 ms worst case are discarded before rendering. User-supplied SB4 codes are never refused; they render slowly if they must.
+- **Cost:** machine-made candidates whose A-D11 cost estimate exceeds the 300 ms worst case are discarded before rendering. User-supplied SB6 codes are never refused; they render slowly if they must.
 - **Rendering:** per module in 16-sample blocks, in a fixed order. Each instance's random streams are seeded from seed XOR hash(id), so adding a module never shifts the others' noise.
 
 **B-D7. The rest with variable structure.**
@@ -524,7 +524,7 @@ New modules start gentle: mix 0.15-0.4, genes inside the category ranges. D17 ge
 
 ### 6.6 Stage B acceptance criteria
 - **B-AC1** A-AC2 and A-AC3 still pass in the B build.
-- **B-AC2** SB4 round-trips exactly for 1000 random structures. Damaged codes and unknown module types give clear messages. Innovation ids are unique within a session over 10 000 creations.
+- **B-AC2** SB6 round-trips exactly for 1000 random structures. Damaged codes and unknown module types give clear messages. Innovation ids are unique within a session over 10 000 creations.
 - **B-AC3** Fuzz: 5000 structural operators never exceed B-D6 limits or the cost cap, and every loop is capped. 500 random max-size genomes meet the AC1.3 invariants. A user code over the cap still renders.
 - **B-AC4** Crossover with mutation off: every module id comes from a parent; the skeleton equals the primary's; matched instances obey the mode (as AC2.2).
 - **B-AC5** Done-when (brief M6): of 2000 Grow sounds (50 scripted generations plus random Grow genomes), ≥ 3 % fall in A-AC10 grid cells that 10 000 random SB2 sounds never reach.
@@ -602,9 +602,9 @@ Status: **approved by the user on 2026-12-30 (all defaults, QLD1-QLD11).** Draft
 - **Canonical form:**
   - LONG off is always written as `SB2-`;
   - an SB3 code with LONG off decodes as SB2 and re-encodes to the same SB2 string.
-- **Messages:** an A1/A2 build shows "Made by a newer Sound Breeder (SB3)". An LD build shows the same for `SB4-`.
+- **Messages:** an A1/A2 build shows "Made by a newer Sound Breeder (SB3)". An LD build shows the same for `SB4-` when a code is pasted. *Amended by ED (2026-12-30):* a session saved with SB4 nodes and reopened in the already-shipped LD build cannot be fixed after the fact; from the ED build on, nodes of a newer format are hidden on opening a session, with a message (ED-AC8).
 - **Why a new prefix, not SB2's spare mask bit:** an old build would call such a code "damaged", not "newer".
-- **Stage B renumbering:** Stage B's genome (B-D1, not approved) becomes **SB4**. It must contain the LONG module and convert every SB3 code exactly, as A-D5 does for SB1.
+- **Stage B renumbering:** Stage B's genome (B-D1, not approved) becomes **SB4** (*superseded by ED-D3: now SB6*). It must contain the LONG module and convert every SB3 code exactly, as A-D5 does for SB1.
 - **Later genes** (§5) need another prefix bump, because a shipped layout is never widened silently.
 - A plain voice + LONG code is about 152 characters.
 
@@ -686,7 +686,7 @@ Rejection works as now. *Reason:* step 6's trim and fade, and the padding, broke
 #### 6.9.4 LD-MVP acceptance criteria (headless Playwright, Chromium)
 - **LD-AC1 Codec.** The gene table matches LD-D3; 1000 random long genomes round-trip canonically.
   - LONG off encodes `SB2-`, and an SB3 code with LONG off re-encodes to that SB2 string.
-  - `SB2-` with mask bit 15 is "damaged"; `SB4-` is "newer"; the D8 messages hold.
+  - `SB2-` with mask bit 15 is "damaged"; `SB5-` is "newer" (was `SB4-` before ED); the D8 messages hold.
 - **LD-AC2 Compatibility.** All 120 SB1 and 120 SB2 fixture codes decode with identical hash, length and hue, and **re-encode to their identical strings**.
 - **LD-AC3 Determinism.**
   - A full render hashes the same twice, after a reload, and with step sizes of 1 s, 7 s and one single step.
@@ -968,3 +968,10 @@ Status: **approved by the user on 2026-12-30 (defaults QED1-QED4: 90 and 120 s; 
 
   Awaiting the user's approval. Nothing built.
 - **2026-12-30** User approved UI polish (6.10) and Extended drones (6.11) with all defaults. Build order: UI polish, then Extended drones, one builder at a time.
+- **2026-12-30** Built UI polish (6.10) and Extended drones (6.11, SB4); reviewer pass done and its findings fixed.
+  - **UI polish:** as UI-D1-D6. Review fixes: tile badges (`preview`, `banned`) get a dark backing and `--kbd-t`/`--danger-t` text (they measured ~3.6:1 on tinted tiles); a banned tile dims its waveform and controls, not its badge, and keeps the playing halo; tree row labels get a dark backing over the dot grid; the page glow is painted on `body` only. `tests/ui.js` 5/5 (UI-AC2 now pixel-samples `.b-prev`, `.b-long`, `.b-banned` on Drones and Long-drones grids and the tree row label). Screenshots: grid, Extended player, help overlay.
+  - **Extended drones:** gene 106 `lg.ext` (dz, values 90/120 s; the `dz` curve now takes per-gene values), `extOn`, `longLenOf` used for render length, labels, player, progress and WAV; SB4 = SB3 + trailing gene 106, written only when ext is on; SB4 without LONG is "damaged"; SB5+ is "newer". Category `extdrones`, LFO depths ≤ 0.6. No RNG draw for gene 106 outside Extended, so seeded Long-drones grids match the LD build (fixture `tests/fixtures/ld-seeded.json`, 9/9).
+  - **Memory and speed:** full sounds render straight into an `AudioBuffer` (no copy before playback); `LONG_CACHE` keeps a 48 MB byte budget and evicts before allocating; WAV, CRC and waveform columns are sliced; the favourites ZIP turns each long WAV into a Blob at once, with a warning above 4 long sounds. Play full of a 120 s sound: ~3.7 s, no task > 50 ms, heap growth ~32-41 MB. Progress shows an estimate, including the safety pass.
+  - **Review fixes:** the category beats locks (a locked Long drone group no longer keeps Extended children unextended, or long-category children short; ED-AC6c); the 30 s button keeps its LD rule; nodes of a newer format are hidden on opening a session, with a message (ED-AC8). §6.5 renumbered: Stage B is now SB6 (SB5 is reserved for the deferred long genes).
+  - **Tests:** `tests/extended-drones.js` 11/11 (ED-AC1-AC8 plus 6b/6c; dead sections 0, 120 s Play full ≤ 6 s). SB1/SB2/SB3 fixtures exact, including 12 full-sound hashes. Main suite, A-AC1/A-AC3 updated (107 genes, SB5 "newer").
+  - **Still open:** no heap test for the favourites ZIP itself; the player's 60/90 s buttons wrap to a second row in the narrow panel; the items still open from LD (uncached long excerpts in the inspector and tree, LD-AC7 breed time, LD-AC14 manual check); A-AC10, A-AC11, A-AC13b open since A2.

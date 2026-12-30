@@ -83,10 +83,10 @@ async function idle(page) {
       let t1 = 0, t2 = 0; for (let i = 0; i < b2.length - 2; i++) { t1 = (t1 + b2[i]) % 255; t2 = (t2 + t1) % 255; } b2[b2.length - 2] = t2; b2[b2.length - 1] = t1;
       const c4 = 'SB2-' + btoa(String.fromCharCode(...b2)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       const msg = c => { try { __SB.decode(c); return 'ok'; } catch (e) { return e.message; } };
-      return { tableOk, lens: [...lens].sort((a, b) => a - b), trip, sb3, plainPrefix: c2.slice(0, 4), sb3off: back === c2, bit15: msg(c4), sb4: msg('SB4-AAAA'), sb1: msg('SB1-AAAA') };
+      return { tableOk, lens: [...lens].sort((a, b) => a - b), trip, sb3, plainPrefix: c2.slice(0, 4), sb3off: back === c2, bit15: msg(c4), sb4: msg('SB5-AAAA'), sb1: msg('SB1-AAAA') };
     });
     const ok = r.tableOk && r.lens.join() === '0,15,20,30,40,50,60' && r.trip === 1000 && r.sb3 === 1000 && r.plainPrefix === 'SB2-' && r.sb3off
-      && /damaged/.test(r.bit15) && /newer.*SB4/.test(r.sb4) && /damaged/.test(r.sb1);
+      && /damaged/.test(r.bit15) && /newer.*SB5/.test(r.sb4) && /damaged/.test(r.sb1);
     return { ok, detail: JSON.stringify(r) };
   });
 

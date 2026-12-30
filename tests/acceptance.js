@@ -48,7 +48,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
 
   // ---------- M1 ----------
   let page = await newPage(browser);
-  await check('A-AC1 gene table: 100 SB2 genes + 6 LONG (LD-D3), 25 modules, 16 lock groups, off values', async () => {
+  await check('A-AC1 gene table: 100 SB2 genes + 6 LONG (LD-D3) + lg.ext (ED-D2), 25 modules, 16 lock groups, off values', async () => {
     const r = await page.evaluate(() => {
       const E = __SB.engine, G = E.GENES;
       const sb1 = ['o1.wave', 'o1.pitch', 'o1.fmRatio', 'o1.fmDepth', 'o1.level', 'o2.wave', 'o2.interval', 'o2.fmRatio', 'o2.fmDepth', 'o2.level', 'ns.level', 'ns.tone', 'ns.decay', 'fl.type', 'fl.cutoff', 'fl.reso', 'fl.envAmt', 'fl.envDecay',
@@ -65,7 +65,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
         && E.mapGene(E.GI['rp.count'], F[61] / 65535) === 0 && E.activeMask(F) === 0;
       return { n: G.length, mods: E.MODULES.length, modsUsed: new Set(G.map(g => g.mod)).size, locks: E.LOCK_GROUPS.length, firstOk, spotOk, curveOk, rangeOk, fillOk };
     });
-    return { ok: r.n === 106 && r.mods === 25 && r.modsUsed === 25 && r.locks === 16 && r.firstOk && r.spotOk && r.curveOk && r.rangeOk && r.fillOk, detail: JSON.stringify(r) };
+    return { ok: r.n === 107 && r.mods === 25 && r.modsUsed === 25 && r.locks === 16 && r.firstOk && r.spotOk && r.curveOk && r.rangeOk && r.fillOk, detail: JSON.stringify(r) };
   });
   await check('AC1.2 same code renders identical samples (and after reload)', async () => {
     const h1 = await page.evaluate(() => { const c = __SB.state().members[0].code; return [c, __SB.hash(__SB.render(c).samples)]; });
@@ -535,11 +535,11 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       const plain = __SB.encode(E.SB1_FILL, 1).length;
       const msg = c => { try { __SB.decode(c); return 'ok'; } catch (e) { return e.message; } };
       const good = __SB.encode(E.SB1_FILL, 5);
-      const msgs = { newer: msg('SB4-AAAA'), cut: msg(good.slice(0, -6)), flip: msg(good.slice(0, 20) + (good[20] === 'A' ? 'B' : 'A') + good.slice(21)), junk: msg('hello') };
+      const msgs = { newer: msg('SB5-AAAA'), cut: msg(good.slice(0, -6)), flip: msg(good.slice(0, 20) + (good[20] === 'A' ? 'B' : 'A') + good.slice(21)), junk: msg('hello') };
       return { trip, same, n, plain, lenMin, lenMax, msgs };
     });
     const m = r.msgs;
-    return { ok: r.trip === 1000 && r.same === r.n && r.n >= 40 && r.plain === 136 && /newer.*SB4/.test(m.newer) && /damaged/.test(m.cut) && /damaged/.test(m.flip) && /Not a Sound Breeder/.test(m.junk), detail: JSON.stringify(r) };
+    return { ok: r.trip === 1000 && r.same === r.n && r.n >= 40 && r.plain === 136 && /newer.*SB5/.test(m.newer) && /damaged/.test(m.cut) && /damaged/.test(m.flip) && /Not a Sound Breeder/.test(m.junk), detail: JSON.stringify(r) };
   });
   await check('A-AC4 ?testseed: 10 breeds give identical grids in two runs', async () => {
     const run = async () => { const p = await newPage(browser, '?testseed=404'); const codes = await p.evaluate(async () => { const out = []; for (let i = 0; i < 10; i++) { __SB.ui.togglePick(i % 9); __SB.ui.togglePick((i + 4) % 9); await __SB.breed(); out.push(__SB.state().members.map(m => m.code).join()); } return out; }); await p.context().close(); return codes; };

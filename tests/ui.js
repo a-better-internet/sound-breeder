@@ -18,17 +18,10 @@ async function open(browser, opts = {}) {
 const lum = ([r, g, b]) => { const f = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-(async () => {
-  const browser = await chromium.launch();
-  const p = await open(browser);
-  await p.evaluate(async () => { await __SB.ui.newRandom(); __SB.ui.togglePick(1); });
-  await p.evaluate(() => __SB.ui.toggleBan(__SB.state().members[7].id));
-  await p.mouse.click(5, 880);
-
-  await check('UI-AC2 text contrast ≥ 4.5:1 on the new surfaces (pixel-sampled), canvas labels included', async () => {
+async function contrastOn(p, minN, extra) {
     // for each text sample: the text colour from CSS, the background as the most common pixel colour in its box
-    const boxes = await p.evaluate(() => {
-      const sel = ['header .btn', 'header .gen', '.btn.primary', '.seg button', '.tile .role', '.tile .num', '.tile-bot .btn', '.b-banned', '#panel h2', '#panel .hint', '.lock span', '.treebar h2', '.legend', 'kbd'];
+    const boxes = await p.evaluate(extra => {
+      const sel = ['header .btn', 'header .gen', '.btn.primary', '.seg button', '.tile .role', '.tile .num', '.tile-bot .btn', '.b-banned', '#panel h2', '#panel .hint', '.lock span', '.treebar h2', '.legend', 'kbd', '.b-prev', '.b-long', '.b-warn'];
       const out = [];
       for (const s of sel) for (const el of [...document.querySelectorAll(s)].slice(0, 4)) {
         const r = el.getBoundingClientRect(); if (r.width < 4 || r.height < 4 || el.closest('[hidden]')) continue;
@@ -39,8 +32,11 @@ const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
       }
       // waveform length labels: white text on its backing in the canvas' top right
       document.querySelectorAll('.tile:not(.banned) .wave').forEach((cv, i) => { if (i > 3) return; const r = cv.getBoundingClientRect(); out.push({ s: 'wave label', x: r.right - 40, y: r.top, w: 40, h: 14, c: [233, 230, 245] }); });
+      // tree row label 0 on its backing, over the dot grid
+      const tc = document.getElementById('tree').getBoundingClientRect(), tv = __SB.ui.treeView();
+      if (extra && tv.oy > 8 && tv.oy < tc.height - 8) out.push({ s: 'tree row label', x: tc.x + 2, y: tc.y + tv.oy - 6, w: 8, h: 12, c: [143, 137, 173] });
       return out;
-    });
+    }, extra);
     const png = await p.screenshot();
     const { PNG } = (() => { try { return require('pngjs'); } catch (e) { return {}; } })();
     let img;
@@ -62,7 +58,27 @@ const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
       const cr = ratio(b.c, bg);
       if (cr < 4.5) fails.push(`${b.s} ${cr.toFixed(2)}`);
     }
-    return { ok: boxes.length > 30 && fails.length === 0, detail: `${boxes.length} samples; below 4.5: ${fails.slice(0, 8).join('; ') || 'none'}` };
+    return { ok: boxes.length > minN && fails.length === 0, n: boxes.length, sels: [...new Set(boxes.map(b => b.s))], detail: `${boxes.length} samples [${[...new Set(boxes.map(b => b.s))].filter(x => /b-|tree/.test(x)).join(',')}]; below 4.5: ${fails.slice(0, 8).join('; ') || 'none'}` };
+  }
+(async () => {
+  const browser = await chromium.launch();
+  const p = await open(browser);
+  await p.evaluate(async () => { await __SB.ui.newRandom(); __SB.ui.togglePick(1); });
+  await p.evaluate(() => __SB.ui.toggleBan(__SB.state().members[7].id));
+  await p.mouse.click(5, 880);
+
+  await check('UI-AC2 text contrast ≥ 4.5:1 on the new surfaces (pixel-sampled), canvas labels included', () => contrastOn(p, 30, true));
+
+  await check('UI-AC2b badges on tinted tiles: preview (Drones), long and banned (Long drones)', async () => {
+    const res = [];
+    for (const cat of ['drones', 'longdrones']) {
+      const q = await open(browser);
+      await q.evaluate(async c => { __SB.ui.setSetting('category', c); await __SB.ui.newRandom(); __SB.ui.toggleBan(__SB.state().members[2].id); }, cat);
+      await q.mouse.click(5, 880); await q.waitForTimeout(100);
+      res.push(await contrastOn(q, 10, false)); await q.context().close();
+    }
+    const sels = new Set(res.flatMap(r => r.sels));
+    return { ok: res.every(r => r.ok) && ['.b-prev', '.b-long', '.b-banned'].every(x => sels.has(x)), detail: res.map(r => r.detail).join(' | ') };
   });
 
   await check('UI-AC3 reduced motion: no tile lift, no transitions', async () => {
