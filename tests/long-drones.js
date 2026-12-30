@@ -245,7 +245,7 @@ async function idle(page) {
     return { ok: r.median < 1000 && r.p95 < 2000 && r.worstTask <= 50 && r.full60 <= 1500, detail: JSON.stringify(r) };
   });
 
-  await check('LD-AC8 memory: one full render grows the heap ≤ 40 MB; after 20 breeds and 5 full plays longBytes ≤ 23 MB, cacheBytes ≤ 64 MB', async () => {
+  await check('LD-AC8 memory: one full render grows the heap ≤ 40 MB; after 20 breeds and 5 full plays longBytes ≤ 48 MB (ED-D5 budget), cacheBytes ≤ 64 MB', async () => {
     const p = await newPage(browser, '?testseed=8');
     const r = await p.evaluate(async () => {
       const { E } = T;
@@ -264,7 +264,7 @@ async function idle(page) {
       return { growthMB: +growth.toFixed(1), longMB: +(s.longBytes / 1048576).toFixed(1), cacheMB: +(s.cacheBytes / 1048576).toFixed(1) };
     });
     await p.context().close();
-    return { ok: r.growthMB <= 40 && r.longMB <= 23 && r.cacheMB <= 64, detail: JSON.stringify(r) };
+    return { ok: r.growthMB <= 40 && r.longMB <= 48 && r.cacheMB <= 64, detail: JSON.stringify(r) };
   });
 
   // a page with a long grid and sound unlocked, for the UI checks
@@ -336,7 +336,7 @@ async function idle(page) {
       let leaks = 0, n = 0;
       const longP = T.longs(1, 3)[0];
       for (const cat of Object.keys(E.CAT_RANGES)) {
-        if (cat === 'longdrones') continue;
+        if (E.isLongCat(cat)) continue; // Long and Extended drones are long by design
         for (let i = 0; i < 100; i++) {
           const g = E.randomGenome(cat, rng); n++; if (E.activeMask(g.q) & (1 << 15)) leaks++;
           const c = E.makeChild([{ q: longP.q, seed: longP.seed, w: 1 }], { mode: ['module', 'uniform', 'blend'][i % 3], adventurousness: 0.5, category: cat, locks: i % 2 ? all : [] }, rng); n++;

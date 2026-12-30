@@ -84,7 +84,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
           const g = E.randomGenome(cat, rng), res = __SB.render(__SB.encode(g.q, g.seed), cat);
           if (res.rejected) continue; acc++;
           // length 0.3 s to the category cap: 3 s, or 8 s in Drones, Textures and Bells (A-AC6); a Long drone's excerpt is 8 s (LD-D6)
-          const cap = (['drones', 'textures', 'bells', 'longdrones'].includes(cat) ? 8 : 3) * 48000;
+          const cap = (['drones', 'textures', 'bells', 'longdrones', 'extdrones'].includes(cat) ? 8 : 3) * 48000;
           let pk = 0, finite = true; for (let n = 0; n < res.len; n++) { const v = res.samples[n]; if (!isFinite(v)) finite = false; pk = Math.max(pk, Math.abs(v)); }
           if (pk > 0.8911 || !finite || res.len < 14400 || res.len > cap) bad++;
           if (Math.abs(res.loudness + 18) <= 1) near++;
@@ -633,7 +633,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     const r = await page.evaluate(() => {
       const E = __SB.engine, out = {};
       for (const cat of Object.keys(E.CAT_RANGES)) {
-        const rng = E.mulberry32(808), long = ['drones', 'textures', 'bells', 'longdrones'].includes(cat), sums = [];
+        const rng = E.mulberry32(808), long = ['drones', 'textures', 'bells', 'longdrones', 'extdrones'].includes(cat), sums = [];
         for (let gr = 0; gr < 20; gr++) {
           let s = 0, k = 0;
           while (k < 9) { const g = E.randomGenome(cat, rng), res = __SB.render(__SB.encode(g.q, g.seed), cat); if (res.rejected) continue; k++; s += long ? Math.min(3, res.len / 48000) : res.len / 48000; }
