@@ -634,4 +634,38 @@ Decided in this draft, not asked: QA1 (A-D1: LFO fixed targets plus matrix), QA7
     - A matrix row with source/target selects is shown as generic gene rows, with selects for the discrete genes.
     - A spare reused under budget pressure can sit in a slot of the other kind (child or immigrant).
     - The reviewer's alternative was to freeze the SB1 voice as a separate `renderSB1` so later SB2 work cannot disturb bit-exactness. It is not adopted yet, because the fixture test guards every change, but it is worth doing before Stage B.
+- **2026-12-30** Step A2 built (single builder), then reviewed. The A2 review's fixes are included. Results:
+  - **Built as specified:**
+    - **features v2 (A-D12):** 35 numbers, `featVer: 2`;
+    - **pool-based selection (A-D13);**
+    - **novelty (A-D14):** a Novelty slider with `V` cycling 0 / 0.25 / 0.5; the immigrant is chosen for novelty; Autopilot ignores ν;
+    - **idle recompute of older features**, plus on-demand recomputes, which are now stored.
+  - **Measured constants:** `FEATURE_MEDIAN` = **1.57** (was 1.66). TILE_MIN_DIST and BAN_RADIUS stay at 0.08·M and 0.30·M.
+  - **Builder decisions and deviations, with reasons:**
+    - **Harmonicity:** frames are zero-padded to 2048, so the autocorrelation is linear and lags reach 60 Hz (the review found the first version circular).
+    - **Modulation depth:** divided by total envelope energy, DC included. RMS is taken over 20 ms windows with a 10 ms hop, so a steady tone scores near 0.
+    - **Immigrant candidates are made before the children,** so 8 s children cannot spend the cost budget before an immigrant exists.
+    - **Each slot uses its own kind first,** with the top-up batch next and spares of the other kind only as a last resort, immigrant slot first. This fixes the A1 note that spares could cross slot kinds.
+    - **D14's 4 immigrant tries come back** before the locked default.
+    - **All-random grids** (generation 0 and New random) use 12 candidates, not 2 × 9, to stay inside generation 0's 1.5 s.
+    - **The archive includes banned nodes,** since every node rendered is "visited".
+    - **Idle recompute skips sounds estimated above cost 45** (heavy 8 s sounds); these are recomputed on demand.
+    - **A loaded session's first breeds can differ under `?testseed`,** because the archive grows as idle recompute progresses. Fresh sessions are fully deterministic.
+  - **Performance:**
+    - typical render median 20 ms (p95 48 ms);
+    - worst case 120 ms;
+    - breed-to-grid median 0.3-0.6 s on a fresh page and **0.86 s** late in the test suite, with a large tree (max 0.99 s). That is within 1 s but with little margin; A1 took 0.25 s, before the pool rendered about 20 candidates. Yields use a MessageChannel, not setTimeout, which costs 4 ms per yield;
+    - generation 0 about 1.05 s.
+
+    Workers (A3) are not needed for A-D15.
+  - **Not met, reported to the user** (the tests stay strict and fail):
+    - **A-AC10 coverage: 0.94×** (SB2 120 cells against SB1 128; 0.88× before the harmonicity fix), not ≥ 1.5×.
+      - Diagnosis: random SB2 genomes add modules on top of an oscillator voice. The four grid statistics hardly move, and turning every module on makes sounds *more* alike (86 cells).
+      - Counting clusters at 0.5·M across all 35 features gives SB1 177 and SB2 188. A random body-only voice (modal or string, oscillators near silent) gives 255.
+      - So the generator, not the synth, limits coverage. A fix ("voice families" in random genomes) is a spec change awaiting the user.
+    - **A-AC11 novelty: 0.97×** (39 cells against 40), not ≥ 1.15×. Its second part, that ν = 0 gives first-acceptable selection, passes. Only 1 tile in 9 is an immigrant, so its effect on whole-tree cell counts is diluted below noise. The AC's measure is in question.
+    - **A-AC13b:** a single render cannot be split on the main thread. A cold first render of a sound with many modules took 57-93 ms (60 ms in the final run), against the 50 ms frame limit. The functional part (A-AC13) passes. Fixing it needs A3 workers or the resumable render proposed for long drones.
+  - **Test fix:** AC4.3 and A-AC13 counted the carried-over parent (the user's pick) as a new child. Under v2 features it sat inside its banned sibling's radius. They now count only nodes born in the current generation.
+  - **Suite:** 56 checks, 53 pass. The 3 failures are A-AC10, A-AC11 and A-AC13b, above. The 120 SB1 fixtures are still bit-identical.
+  - **Long drones (user request, 2026-12-29):** drafted and critiqued, and the critique folded in, in `docs/proposals/long-drones.md`. Awaiting the user's answers to QLD1-QLD11; nothing built.
 

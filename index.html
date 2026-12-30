@@ -172,7 +172,9 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
         <button role="radio" data-mode="uniform" title="Each gene from a random parent (M)">Uniform</button>
         <button role="radio" data-mode="blend" title="Genes interpolated between parents (M)">Blend</button>
       </div>
-      <label class="check" title="One fresh random sound per generation (I)"><input type="checkbox" id="immig"> Immigrant in last slot <span class="hint">(I)</span></label>
+      <label class="check" title="One fresh random sound per generation, chosen for novelty (I)"><input type="checkbox" id="immig"> Immigrant in last slot <span class="hint">(I)</span></label>
+      <div class="row"><label for="nov">Novelty <span class="hint">(V)</span></label><output id="novOut" class="hint"></output></div>
+      <input type="range" id="nov" min="0" max="1" step="0.05" title="Share of children chosen for being unlike anything in the tree, not for being first (V cycles 0 / 0.25 / 0.5)">
       <div class="row"><label for="cat">Category</label><select id="cat" title="Narrows gene ranges so sounds stay in a family"></select></div>
     </section>
     <section>
@@ -273,8 +275,8 @@ const FM_RATIOS = [0.25,0.5,1,1.5,2,2.5,3,3.5,4,5,6,7,1.414,2.76,3.14,4.83];
 const MAXLEN_S = [1, 1.5, 2, 3, 4, 5, 6, 8];
 const PREVIEW_SEC = 3;
 const REF_LEN = 144000;         // a reference keeps its first 3 s (D29)         // hover audition of long sounds (A-D16)
-// Median pairwise feature distance of 200 random "Anything" sounds (testseed 1); measured, see SPEC decision log.
-const FEATURE_MEDIAN = 1.66;
+// Median pairwise feature distance of 200 accepted random "Anything" sounds (testseed 1); measured, see SPEC decision log.
+const FEATURE_MEDIAN = 1.57; // features v2 (A-D12), recalibrated
 const TILE_MIN_DIST = 0.08 * FEATURE_MEDIAN;
 const BAN_RADIUS = 0.30 * FEATURE_MEDIAN;
 const SLOT_TRIES = 8, IMMIGRANT_TRIES = 4, BREED_BUDGET = 60;
@@ -1182,25 +1184,30 @@ function fft(re, im) {
     }
   }
 }
-const ENV_BOUNDS_MS = [0, 10, 25, 50, 100, 200, 400, 700, 1100, 1600, 2200, 3000];
+const ENV_BOUNDS_MS = [0, 10, 25, 50, 100, 200, 400, 700, 1100, 1600, 2200, 3000, 4000, 5500, 8000];
+const N_ENV = ENV_BOUNDS_MS.length - 1;   // 14 envelope slices (A-D12)
+const FEAT_N = 35, FEAT_VER = 2;
+// feature layout: 0-13 envelope, 14-25 bands, 26 centroid, 27 centroid shift, 28 flatness, 29 zero crossings, 30 peak time,
+// 31 onset rate, 32 harmonicity, 33 modulation depth, 34 spectral spread
+const F_BAND = N_ENV, F_CENT = N_ENV + 12, F_FLAT = F_CENT + 2;
 const BAND_BINS = (() => {
   const e = []; for (let i = 0; i <= 12; i++) e.push(Math.round(50 * Math.pow(16000 / 50, i / 12) * FFT_N / SR));
   for (let i = 1; i < e.length; i++) if (e[i] <= e[i - 1]) e[i] = e[i - 1] + 1;
   return e;
 })();
-const FEAT_W = new Float32Array(28).fill(1); for (let i = 23; i < 28; i++) FEAT_W[i] = 0.5;
+const FEAT_W = new Float32Array(FEAT_N).fill(1); for (let i = F_CENT; i < FEAT_N; i++) FEAT_W[i] = 0.5;
 const HI_BIN = Math.round(6000 * FFT_N / SR);
 
 /**
- * 28-number feature vector (D12) plus the numbers safety needs: centroid (Hz), mean flatness,
- * energy shares below 20 and 30 Hz and above 6 kHz (A-D7).
+ * 35-number feature vector (A-D12) plus the numbers safety needs: centroid (Hz), mean flatness and the
+ * energy share above 6 kHz (A-D7).
  */
 function computeFeatures(x, len) {
-  const f = new Float32Array(28);
+  const f = new Float32Array(FEAT_N);
   let peak = 0, peakIdx = 0;
   for (let n = 0; n < len; n++) { const a = Math.abs(x[n]); if (a > peak) { peak = a; peakIdx = n; } }
   if (peak <= 0) peak = 1e-9;
-  for (let s = 0; s < 11; s++) {
+  for (let s = 0; s < N_ENV; s++) {
     const a = Math.round(ENV_BOUNDS_MS[s] * 48), e = Math.min(len, Math.round(ENV_BOUNDS_MS[s + 1] * 48));
     let db = -60;
     if (a < e) {
@@ -1213,16 +1220,21 @@ function computeFeatures(x, len) {
   const nFrames = Math.max(1, Math.ceil((len - FFT_N) / HALF) + 1);
   let eN = 0, eD = 0, lN = 0, lD = 0, flatS = 0, flatW = 0;
   const binHz = SR / FFT_N;
+  const flux = new Float64Array(nFrames), fEnergy = new Float64Array(nFrames);
+  let prevMag = new Float64Array(HALF + 1), mag = new Float64Array(HALF + 1);
   for (let fr = 0; fr < nFrames; fr++) {
     const st = fr * HALF;
     for (let i = 0; i < FFT_N; i++) { const n = st + i; re[i] = n < len ? x[n] * HANN[i] : 0; im[i] = 0; }
     fft(re, im);
-    let fe = 0, cn = 0, logS = 0;
+    let fe = 0, cn = 0, logS = 0, fl = 0;
     for (let kk = 1; kk <= HALF; kk++) {
       const p = re[kk] * re[kk] + im[kk] * im[kk];
       Sum[kk] += p; fe += p; cn += kk * binHz * p;
       logS += Math.log(p + 1e-20);
+      const m = Math.sqrt(p); mag[kk] = m; if (m > prevMag[kk]) fl += m - prevMag[kk];
     }
+    flux[fr] = fl; fEnergy[fr] = fe;
+    const t = prevMag; prevMag = mag; mag = t;
     if (fr < nFrames / 2) { eN += cn; eD += fe; } else { lN += cn; lD += fe; }
     if (fe > 1e-12) { const geo = Math.exp(logS / HALF), ar = fe / HALF; flatS += (geo / ar) * fe; flatW += fe; }
   }
@@ -1231,17 +1243,96 @@ function computeFeatures(x, len) {
   tot = tot || 1e-20;
   for (let b = 0; b < 12; b++) {
     let be = 0; for (let kk = BAND_BINS[b]; kk < BAND_BINS[b + 1] && kk <= HALF; kk++) be += Sum[kk];
-    f[11 + b] = Math.max(-60, Math.min(0, 10 * Math.log10(be / tot + 1e-12))) / 60;
+    f[F_BAND + b] = Math.max(-60, Math.min(0, 10 * Math.log10(be / tot + 1e-12))) / 60;
   }
   const centroid = cnum / tot;
-  f[23] = Math.log2(Math.max(20, centroid)) / 14;
+  f[F_CENT] = Math.log2(Math.max(20, centroid)) / 14;
   const ce = eD > 0 ? eN / eD : centroid, cl = lD > 0 ? lN / lD : centroid;
-  f[24] = Math.max(-1, Math.min(1, Math.log2(Math.max(20, cl) / Math.max(20, ce)) / 4));
-  f[25] = flatW > 0 ? flatS / flatW : 0;
+  f[F_CENT + 1] = Math.max(-1, Math.min(1, Math.log2(Math.max(20, cl) / Math.max(20, ce)) / 4));
+  f[F_FLAT] = flatW > 0 ? flatS / flatW : 0;
   let zc = 0; for (let n = 1; n < len; n++) if ((x[n] >= 0) !== (x[n - 1] >= 0)) zc++;
-  f[26] = Math.min(1, zc / len * 10);
-  f[27] = Math.log10(Math.max(1, peakIdx / 48)) / 3;
-  return { f, centroid, flat: f[25], hiShare: hi / tot };
+  f[F_FLAT + 1] = Math.min(1, zc / len * 10);
+  f[F_FLAT + 2] = Math.log10(Math.max(1, peakIdx / 48)) / 3;
+  f[F_FLAT + 3] = onsetRate(flux, len);
+  f[F_FLAT + 4] = harmonicity(x, len, fEnergy);
+  f[F_FLAT + 5] = modulationDepth(x, len);
+  // spectral spread: energy-weighted deviation from the centroid, in octaves / 6
+  const lc = Math.log2(Math.max(20, centroid));
+  let sp = 0; for (let kk = 1; kk <= HALF; kk++) { const d = Math.log2(kk * binHz) - lc; sp += Sum[kk] * d * d; }
+  f[F_FLAT + 6] = Math.min(1, Math.sqrt(sp / tot) / 6);
+  return { f, centroid, flat: f[F_FLAT], hiShare: hi / tot };
+}
+/** Onsets per second / 20: local peaks of spectral flux well above its neighbourhood (A-D12). */
+function onsetRate(flux, len) {
+  const n = flux.length; let mx = 0; for (let i = 0; i < n; i++) if (flux[i] > mx) mx = flux[i];
+  if (mx <= 0) return 0;
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const v = flux[i]; if (v < 0.1 * mx) continue;
+    if ((i > 0 && flux[i - 1] >= v) || (i < n - 1 && flux[i + 1] > v)) continue;
+    let m = 0, c = 0; for (let j = Math.max(0, i - 8); j <= Math.min(n - 1, i + 8); j++) { m += flux[j]; c++; }
+    if (v > 1.5 * m / c) count++;
+  }
+  return Math.min(1, count / (len / SR) / 20);
+}
+/** In-place radix-2 FFT of any power-of-two length (harmonicity's zero-padded frames; features keep fft()). */
+const FFTN_TW = new Map();
+function fftN(re, im) {
+  const N = re.length;
+  let tw = FFTN_TW.get(N);
+  if (!tw) { tw = [new Float64Array(N / 2), new Float64Array(N / 2)]; for (let k = 0; k < N / 2; k++) { tw[0][k] = Math.cos(-2 * Math.PI * k / N); tw[1][k] = Math.sin(-2 * Math.PI * k / N); } FFTN_TW.set(N, tw); }
+  for (let i = 1, j = 0; i < N; i++) { let bit = N >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let size = 2; size <= N; size <<= 1) {
+    const half = size >> 1, step = N / size;
+    for (let i = 0; i < N; i += size) for (let j = 0; j < half; j++) {
+      const a = i + j, b = a + half, wr = tw[0][j * step], wi = tw[1][j * step];
+      const tr = wr * re[b] - wi * im[b], ti = wr * im[b] + wi * re[b];
+      re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+    }
+  }
+}
+/**
+ * Harmonicity: highest normalised autocorrelation peak at lags for 60-2000 Hz, on the 3 loudest 1024-point frames (A-D12).
+ * Frames are zero-padded to 2048 so the autocorrelation (FFT of the power spectrum) is linear, not circular.
+ */
+function harmonicity(x, len, fEnergy) {
+  const idx = Array.from(fEnergy.keys()).sort((a, b) => fEnergy[b] - fEnergy[a]).slice(0, 3);
+  const N2 = 2 * FFT_N, re = new Float64Array(N2), im = new Float64Array(N2);
+  let sum = 0, used = 0;
+  for (const fr of idx) {
+    if (!(fEnergy[fr] > 1e-12)) continue;
+    const st = fr * HALF;
+    re.fill(0); im.fill(0);
+    for (let i = 0; i < FFT_N; i++) { const n = st + i; re[i] = n < len ? x[n] * HANN[i] : 0; }
+    fftN(re, im);
+    for (let i = 0; i < N2; i++) { re[i] = re[i] * re[i] + im[i] * im[i]; im[i] = 0; }
+    fftN(re, im); // the power spectrum is real and even, so its FFT is the autocorrelation (times N2)
+    const r0 = re[0]; if (!(r0 > 0)) continue;
+    let best = 0;
+    const lo = Math.ceil(SR / 2000), hiL = Math.floor(SR / 60); // 24..800, all below the 1024-sample frame
+    // the window's own autocorrelation falls with lag; divide by it to compare lags fairly
+    for (let L = lo; L <= hiL; L++) { const v = re[L] / r0 / HANN_AC[L]; if (v > best && re[L] >= re[L - 1] && re[L] >= re[L + 1]) best = v; }
+    sum += Math.min(1, best); used++;
+  }
+  return used ? sum / used : 0;
+}
+const HANN_AC = (() => { const a = new Float64Array(FFT_N); let r0 = 0; for (let i = 0; i < FFT_N; i++) r0 += HANN[i] * HANN[i];
+  for (let L = 0; L < FFT_N; L++) { let s = 0; for (let i = 0; i + L < FFT_N; i++) s += HANN[i] * HANN[i + L]; a[L] = Math.max(1e-6, s / r0); } return a; })();
+/**
+ * Modulation depth (A-D12): envelope energy at 4-40 Hz over total envelope energy (DC included), so a steady tone
+ * scores near 0. The envelope is RMS over 20 ms windows every 10 ms (100 Hz), overlapped to limit ripple aliasing.
+ */
+function modulationDepth(x, len) {
+  const H = 480, W = 960, n = Math.min(FFT_N, Math.floor((len - W) / H) + 1);
+  if (n < 16) return 0;
+  const re = new Float64Array(FFT_N), im = new Float64Array(FFT_N); let mean = 0, total = 0;
+  for (let i = 0; i < n; i++) { let s = 0; for (let j = i * H; j < i * H + W; j++) s += x[j] * x[j]; re[i] = Math.sqrt(s / W); mean += re[i]; total += re[i] * re[i]; }
+  mean /= n; for (let i = 0; i < n; i++) re[i] -= mean;
+  if (!(total > 0)) return 0;
+  fft(re, im);
+  let band = 0;
+  for (let k = 1; k < HALF; k++) { const hz = k * 100 / FFT_N; if (hz >= 4 && hz <= 40) band += re[k] * re[k] + im[k] * im[k]; }
+  return Math.min(1, 2 * band / (FFT_N * total)); // Parseval: Σ|X|² = N·Σx², and each band bin has a mirror
 }
 /** Infrasound (A-D7): rumble when > 50 % of the energy is below ~20 Hz or > 80 % below ~30 Hz (2-pole Butterworth LPs at 25 and 35 Hz). */
 function lpEnergy(x, len, fc) {
@@ -1259,7 +1350,7 @@ function isRumble(raw, len) {
   return eAll > 0 && (lpEnergy(x, len, 25) / eAll > 0.5 || lpEnergy(x, len, 35) / eAll > 0.8);
 }
 function fdist(a, b) {
-  let s = 0; for (let i = 0; i < 28; i++) { const d = a[i] - b[i]; s += FEAT_W[i] * d * d; }
+  let s = 0; for (let i = 0; i < FEAT_N; i++) { const d = a[i] - b[i]; s += FEAT_W[i] * d * d; }
   return Math.sqrt(s);
 }
 /** Sub excursion (A-D7): RMS of the < 80 Hz component over any 1 s window (250 ms hop), in dBFS. */
@@ -1408,7 +1499,7 @@ const DEFAULT_GENOME = (() => {
   return { q: Uint16Array.from(g, quant), seed: 12345 };
 })();
 
-const TEST_FLAGS = { noMutation: false };
+const TEST_FLAGS = { noMutation: false, plainImmigrant: false }; // plainImmigrant: A-AC11's control run
 function lockMask(locks) {
   const m = new Uint8Array(NG);
   for (const id of locks || []) { const grp = LOCK_GROUPS.find(l => l.id === id); if (grp) grp.genes.forEach(i => { m[i] = 1; }); }
@@ -1598,51 +1689,106 @@ function makeImmigrant(parents, st, rng) {
 }
 function minDist(f, list) { let m = Infinity; for (const o of list) { const d = fdist(f, o); if (d < m) m = d; } return m; }
 
+/** Yield to the browser without setTimeout's 4 ms clamp on nested timers (one yield per candidate). */
+const YIELD_CH = typeof MessageChannel !== 'undefined' ? new MessageChannel() : null, YIELD_Q = [];
+if (YIELD_CH) YIELD_CH.port1.onmessage = () => { const f = YIELD_Q.shift(); if (f) f(); };
+function yieldNow() { return new Promise(res => { if (YIELD_CH) { YIELD_Q.push(res); YIELD_CH.port2.postMessage(0); } else setTimeout(res, 0); }); }
+/** novelty(f) (A-D14): mean distance to the k = 8 nearest of the archive and the tiles already placed. */
+const NOVELTY_K = 8;
+function novelty(f, archive, placed) {
+  const best = [];
+  const consider = list => { for (const o of list) { const d = fdist(f, o); if (best.length < NOVELTY_K) { best.push(d); best.sort((a, b) => a - b); } else if (d < best[NOVELTY_K - 1]) { best[NOVELTY_K - 1] = d; best.sort((a, b) => a - b); } } };
+  consider(archive); consider(placed);
+  if (!best.length) return Infinity;
+  return best.reduce((a, b) => a + b, 0) / best.length;
+}
+
 /**
- * Fill grid slots under hard budgets (D14, A-D11). slotKinds: array of 'child'|'immigrant'|'random'.
- * A breed stops making new candidates at 60 renders or at BREED_COST estimated ms; there is no wall-clock cap,
- * so seeded runs repeat exactly. A 6 s safety abort exists only for runaways and counts in `aborts`.
- * onSlot(i, result) is awaited after every slot so tiles appear as they finish.
- * Returns { results: [{code, origin, reason, fallback}], renders, fallbacks, cost, aborts }.
+ * Fill grid slots from a rendered pool (A-D13) under hard budgets (D14, A-D11).
+ * slotKinds: array of 'child' | 'immigrant' | 'random'. Candidates are made in index order by the breeding RNG and
+ * kept by index, so the outcome never depends on render order. Plain slots take the first acceptable candidate,
+ * novelty slots (st.novelty, and the immigrant) the most novel one (A-D14). There is no wall-clock cap, so seeded
+ * runs repeat exactly; a 6 s safety abort exists only for runaways and counts in `aborts`.
+ * onSlot(i, result) is awaited for every slot once the batch has landed.
+ * Returns { results: [{code, origin, reason, fallback}], renders, fallbacks, cost, aborts, pool }.
  */
-async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
-  // A few renders are held back so a fallback can still honour locks and category within the budget.
+async function fillSlots({ slotKinds, parents, st, rng, bans, archive = [], onSlot }) {
   // the reserve covers two locked defaults (locks can make them as heavy as the primary); later fallback slots reuse one
   const DEF_COST = costOf(lockedDefaultQ());
   const RESERVE = 6, RESERVE_COST = 2 * DEF_COST;
   const charged = new Set(); // cost is charged once per distinct code in this breed, never by cache state
   const ctx = { left: BREED_BUDGET, renders: 0, fallbacks: 0, cost: 0, aborts: 0, costOut: false, t0: performance.now() };
-  const placed = [], results = [], spares = [];
   const cat = st.category;
-  const scoreOf = r => Math.min((placed.length ? minDist(r.features, placed) : Infinity) / TILE_MIN_DIST,
-    (bans.length ? minDist(r.features, bans) : Infinity) / BAN_RADIUS);
   const canTry = () => {
     if (!ctx.aborts && performance.now() - ctx.t0 > 6000) ctx.aborts = 1;
     return ctx.left > RESERVE && !ctx.aborts && !ctx.costOut;
   };
-  const tryMake = (make, tries, origin) => {
-    let best = null, bestScore = -1;
-    for (let t = 0; t < tries && canTry(); t++) {
-      const g = make();
-      const code = encode(g.q, g.seed);
-      // every candidate is charged whether or not it is cached, so a seeded run repeats whatever the cache holds
+  /** Make up to n candidates of one origin, render them all, and keep each by its index. */
+  const makeBatch = async (n, make, origin) => {
+    const out = [];
+    for (let k = 0; k < n && canTry(); k++) {
+      const g = make(), code = encode(g.q, g.seed);
       const c = charged.has(code) ? 0 : costOf(g.q);
-      if (ctx.cost + c > BREED_COST - RESERVE_COST) { ctx.costOut = true; break; } // the cost budget would be exceeded: stop making candidates
+      if (ctx.cost + c > BREED_COST - RESERVE_COST) { ctx.costOut = true; break; } // the cost budget would be exceeded
       ctx.cost += c; ctx.left--; charged.add(code);
       if (!RENDER_CACHE.has(code)) ctx.renders++;
       const r = renderCode(code);
-      if (reasonIn(r, cat)) continue;
-      const dT = placed.length ? minDist(r.features, placed) : Infinity;
-      const dB = bans.length ? minDist(r.features, bans) : Infinity;
-      const score = Math.min(dT / TILE_MIN_DIST, dB / BAN_RADIUS);
-      const cand = { code, r, origin };
-      if (score >= 1) return { ...cand, ok: true };
-      spares.push(cand);
-      if (score > bestScore) { bestScore = score; best = { ...cand, ok: false }; }
+      out.push({ code, r, origin, safe: !reasonIn(r, cat) && (!bans.length || minDist(r.features, bans) >= BAN_RADIUS) });
+      if (onSlot) await yieldNow(); // yield between candidates, never inside a render
     }
-    if (best) spares.splice(spares.findIndex(c => c.code === best.code), 1);
-    return best;
+    return out;
   };
+  const childish = slotKinds.filter(k => k !== 'immigrant').length;
+  const childOrigin = slotKinds.includes('random') ? 'random' : 'child';
+  const makeChildish = () => childOrigin === 'random' ? randomGenome(cat, rng) : makeChild(parents, st, rng);
+  const nNovel = childOrigin === 'random' ? 0 : Math.round((st.novelty || 0) * childish);
+  // 1-2. the pool: 2 × child slots (≤ 16) and 6 immigrants, rendered in index order. An all-random grid (generation 0,
+  // New random) has no parents to stay near, so 12 candidates for 9 slots keep it inside A-D15's 1.5 s.
+  // Immigrants are made first so heavy children (8 s drones) cannot spend the cost budget before any immigrant exists.
+  let imms = slotKinds.includes('immigrant') ? await makeBatch(6, () => makeImmigrant(parents, st, rng), 'immigrant') : [];
+  let pool = await makeBatch(childOrigin === 'random' ? 12 : Math.min(16, 2 * childish), makeChildish, childOrigin);
+  const placed = [], used = new Set(), picks = new Array(slotKinds.length).fill(null);
+  const farEnough = c => !placed.length || minDist(c.r.features, placed) >= TILE_MIN_DIST;
+  const take = (s, c, ok) => { picks[s] = { ...c, ok }; used.add(c); placed.push(c.r.features); };
+  const novelSlot = s => slotKinds[s] === 'child' && slotKinds.slice(0, s + 1).filter(k => k === 'child').length > childish - nNovel;
+  const fill = () => {
+    for (let s = 0; s < slotKinds.length; s++) {
+      if (picks[s]) continue;
+      const src = slotKinds[s] === 'immigrant' ? imms : pool;
+      const ok = src.filter(c => c.safe && !used.has(c) && farEnough(c));
+      if (!ok.length) continue;
+      if ((slotKinds[s] === 'immigrant' && !TEST_FLAGS.plainImmigrant) || novelSlot(s)) {
+        let best = ok[0], bv = -1;
+        for (const c of ok) { const v = novelty(c.r.features, archive, placed); if (v > bv) { bv = v; best = c; } }
+        take(s, best, true);
+      } else take(s, ok[0], true);
+    }
+  };
+  // 4. a slot nothing qualifies for takes the safe candidate of its own kind with the best minimum distance;
+  // `cross` lets a slot use the other kind's spares, as a last resort (the immigrant slot goes first)
+  const spread = cross => {
+    const order = [...slotKinds.keys()].sort((a, b) => (slotKinds[b] === 'immigrant') - (slotKinds[a] === 'immigrant'));
+    for (const s of order) {
+      if (picks[s]) continue;
+      const own = slotKinds[s] === 'immigrant' ? imms : pool, other = slotKinds[s] === 'immigrant' ? pool : imms;
+      const src = (cross ? own.concat(other) : own).filter(c => c.safe && !used.has(c));
+      if (!src.length) continue;
+      let best = src[0], bs = -1;
+      for (const c of src) { const d = placed.length ? minDist(c.r.features, placed) : Infinity; if (d > bs) { bs = d; best = c; } }
+      take(s, best, false);
+    }
+  };
+  fill(); spread(false);
+  // if no safe candidate of its kind is left for some slots, one top-up batch within the budget
+  if (picks.includes(null) && canTry()) {
+    const need = slotKinds.filter((k, s) => !picks[s]);
+    if (need.includes('immigrant')) imms = imms.concat(await makeBatch(4, () => makeImmigrant(parents, st, rng), 'immigrant'));
+    pool = pool.concat(await makeBatch(2 * need.filter(k => k !== 'immigrant').length, makeChildish, childOrigin));
+    fill(); spread(false);
+  }
+  // D14: child slots with no safe child try immigrants (4), then any kind's spares, then the locked default
+  if (slotKinds.some((k, s) => !picks[s] && k !== 'immigrant') && canTry()) imms = imms.concat(await makeBatch(4, () => makeImmigrant(parents, st, rng), 'immigrant'));
+  spread(true);
   // Last resort: the built-in safe sound, moved into the category and given the locked groups (D14, D18).
   function lockedDefaultQ() {
     const locked = lockMask(st.locks), g = Float64Array.from(DEFAULT_GENOME.q, v => v / 65535);
@@ -1661,29 +1807,15 @@ async function fillSlots({ slotKinds, parents, st, rng, bans, onSlot }) {
     ctx.left--; lastDefault = code;
     return { code, r: renderCode(code), ok: false, origin: 'default' };
   };
+  const results = [];
   for (let s = 0; s < slotKinds.length; s++) {
-    const kind = slotKinds[s];
-    let res = null;
-    if (canTry()) {
-      res = kind === 'child' ? tryMake(() => makeChild(parents, st, rng), SLOT_TRIES, 'child')
-        : tryMake(() => kind === 'random' ? randomGenome(st.category, rng) : makeImmigrant(parents, st, rng), SLOT_TRIES, kind);
-      if (!res && kind === 'child' && canTry()) res = tryMake(() => makeImmigrant(parents, st, rng), IMMIGRANT_TRIES, 'immigrant');
-    }
-    // Budget spent: reuse the safe candidate rejected earlier that is now furthest from the grid.
-    if (!res && spares.length) {
-      let bi = 0, bs = -1;
-      spares.forEach((c, k) => { const sc = scoreOf(c.r); if (sc > bs) { bs = sc; bi = k; } });
-      res = { ...spares.splice(bi, 1)[0], ok: false };
-    }
-    if (!res) res = lockedDefault(s);
-    let fallback = false;
-    if (!res.ok) { fallback = true; ctx.fallbacks++; }
-    placed.push(res.r.features);
-    const out = { code: res.code, origin: res.origin, reason: reasonIn(res.r, cat), fallback };
+    const res = picks[s] || lockedDefault(s);
+    if (!res.ok) ctx.fallbacks++;
+    const out = { code: res.code, origin: res.origin, reason: reasonIn(res.r, cat), fallback: !res.ok };
     results.push(out);
     if (onSlot) await onSlot(s, out);
   }
-  return { results, renders: ctx.renders, fallbacks: ctx.fallbacks, cost: Math.round(ctx.cost), aborts: ctx.aborts };
+  return { results, renders: ctx.renders, fallbacks: ctx.fallbacks, cost: Math.round(ctx.cost), aborts: ctx.aborts, pool: pool.length + imms.length };
 }
 
 /* =====================================================================
@@ -1787,7 +1919,7 @@ function download(blob, name) {
 /* =====================================================================
    APP STATE
    ===================================================================== */
-const DEFAULT_SETTINGS = { adventurousness: 0.35, mode: 'module', immigrant: true, category: 'impacts', locks: [], volume: 0.7 };
+const DEFAULT_SETTINGS = { adventurousness: 0.35, mode: 'module', immigrant: true, novelty: 0, category: 'impacts', locks: [], volume: 0.7 };
 const S = {
   session: null, sessions: [], nodes: new Map(), gens: new Map(), gen: null, redo: [],
   focus: 0, busy: false, pending: null, selNode: null,
@@ -1811,10 +1943,42 @@ function hueOf(code) {
 /** The audio of a node. Stored and user-supplied genomes always render (D9). */
 function audioOf(node) {
   const r = renderCode(node.code);
-  if (!node.features) node.features = r.features;
+  if (!node.features || node.featVer !== FEAT_VER) { node.features = r.features; node.featVer = FEAT_VER; saveUpgradedSoon(node); }
   return r;
 }
-function featuresOf(node) { return node.features || audioOf(node).features; }
+/** Nodes saved by an older build carry older features; they are recomputed on demand or when idle (A-D12). */
+function featuresOf(node) { return node.features && node.featVer === FEAT_VER ? node.features : audioOf(node).features; }
+/**
+ * Idle recompute of older features (A-D12): banned first, then favourites, then the newest; at most 4 nodes per
+ * tick and 8 ms. Sounds estimated heavier than IDLE_MAX_COST (an 8 s sound with several modules) would block a frame
+ * for longer than 50 ms, so they wait for an on-demand recompute instead.
+ */
+const IDLE_MAX_COST = 45;        // covers every ≤ 3 s sound; heavier 8 s sounds are recomputed on demand
+const IDLE_SKIP = new Set();     // node ids, kept out of the stored records
+let idleT = 0, upgradeT = 0;
+const upgraded = new Set();
+/** On-demand recomputes are stored too, so they are not redone at every load. */
+function saveUpgradedSoon(n) { if (!S.nodes.has(n.id)) return; upgraded.add(n); clearTimeout(upgradeT); upgradeT = setTimeout(() => { const l = [...upgraded]; upgraded.clear(); DB.write({ nodes: l }); }, 500); }
+function scheduleFeatureRecompute() {
+  clearTimeout(idleT);
+  idleT = setTimeout(() => (window.requestIdleCallback || (f => f()))(recomputeSomeFeatures), 200);
+}
+function staleNodes() {
+  const rank = n => n.banned ? 0 : n.fav ? 1 : 2;
+  return [...S.nodes.values()].filter(n => n.featVer !== FEAT_VER && !IDLE_SKIP.has(n.id))
+    .sort((a, b) => rank(a) - rank(b) || b.created - a.created);
+}
+function recomputeSomeFeatures() {
+  if (S.busy) return scheduleFeatureRecompute();
+  const t0 = performance.now(), done = [];
+  for (const n of staleNodes()) {
+    if (done.length >= 4 || performance.now() - t0 > 8) break;
+    let g = null; try { g = genomeOf(n); } catch (e) { /* undecodable: skip */ }
+    if (!g || costOf(g.q) > IDLE_MAX_COST) { IDLE_SKIP.add(n.id); continue; }
+    audioOf(n); done.push(n);
+  }
+  if (staleNodes().length) scheduleFeatureRecompute();
+}
 
 /* =====================================================================
    8. TREE  (D25, D26)
@@ -2301,12 +2465,19 @@ function renderFavs() {
 
 /* ---------- generations (D13, D14, D20) ---------- */
 function weightedParents(ids, stars) { return ids.map(id => { const n = nodeOf(id), { q, seed } = genomeOf(n); return { id, node: n, q, seed, w: 1 + ((stars && stars[id]) || 0) }; }); }
+/** Novelty archive (A-D14): v2 features of the session's nodes, the newest 3000 plus every favourite. */
+function noveltyArchive() {
+  const v2 = [...S.nodes.values()].filter(n => n.featVer === FEAT_VER && n.features).sort((a, b) => a.created - b.created);
+  const keep = v2.slice(-3000);
+  for (const n of v2.slice(0, -3000)) if (n.fav) keep.push(n);
+  return keep.map(n => n.features);
+}
 function banFeatures() { return [...S.nodes.values()].filter(n => n.banned).slice(-200).map(featuresOf); }
 function newNodeRecord(code, origin, parents, depth, genId, extra = {}) {
   const n = { id: uid('n'), sessionId: S.session.id, code, parents, depth, birthGenId: genId, origin, category: st().category,
     fav: false, banned: false, created: Date.now() + idCounter * 1e-3, ...extra };
   n.hue = hueOf(code);
-  const r = RENDER_CACHE.get(code); if (r) n.features = r.features;
+  const r = RENDER_CACHE.get(code); if (r) { n.features = r.features; n.featVer = FEAT_VER; }
   S.nodes.set(n.id, n); placeNode(n);
   return n;
 }
@@ -2343,15 +2514,14 @@ async function makeGeneration({ kind, parentIds = [], stars = {}, carry = null, 
       refreshGrid(); setStatus('Breeding…');
       const childDepth = kind === 'random' ? 0 : depth;
       const res = await fillSlots({
-        slotKinds, parents, st: settings, rng: S.brng, bans: banFeatures(),
+        slotKinds, parents, st: { ...settings, novelty: autopilot ? 0 : settings.novelty }, rng: S.brng, bans: banFeatures(), archive: noveltyArchive(),
         onSlot: async (s, out) => {
           const isChild = out.origin === 'child';
           const origin = isChild && autopilot ? 'child' : out.origin;
           const n = newNodeRecord(out.code, origin, isChild ? parents.map(p => p.id) : [], childDepth, genId, autopilot ? { autopilot: true } : {});
           newNodes.push(n);
           S.pending[members.length + s] = n.id;
-          renderTile(members.length + s);
-          await new Promise(r => setTimeout(r, 0));
+          renderTile(members.length + s); // the whole batch has landed, so the tiles appear together (A-D13)
         },
       });
       members = S.pending.slice();
@@ -2411,7 +2581,7 @@ function renderSettings() {
   const s = st();
   $('adv').value = s.adventurousness; $('advOut').textContent = s.adventurousness.toFixed(2);
   document.querySelectorAll('#modeSeg button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === s.mode)));
-  $('immig').checked = s.immigrant; $('cat').value = s.category; $('vol').value = s.volume;
+  $('immig').checked = s.immigrant; $('nov').value = s.novelty || 0; $('novOut').textContent = (s.novelty || 0).toFixed(2); $('cat').value = s.category; $('vol').value = s.volume;
   if (S.master) S.master.gain.value = s.volume;
   $('locks').innerHTML = LOCK_GROUPS.map(l => { const on = s.locks.includes(l.id); return `<button class="lock" aria-pressed="${on}" data-id="${l.id}" title="${on ? 'Unlock' : 'Lock'} ${l.label}: ${on ? 'it will evolve again' : 'children keep the primary parent\'s ' + l.label.toLowerCase()}">${LOCK_SVG(on)}<span>${l.label}</span><span class="lk-state">${on ? 'locked' : ''}</span></button>`; }).join('');
   $('lockNote').textContent = allLocked() ? 'All groups locked: children will equal the parent' : s.locks.length ? `${s.locks.length} locked · copied from the primary parent` : '';
@@ -2424,6 +2594,7 @@ function initPanel() {
   $('adv').oninput = e => setSetting('adventurousness', +e.target.value);
   $('modeSeg').onclick = e => { const b = e.target.closest('button'); if (b) setSetting('mode', b.dataset.mode); };
   $('immig').onchange = e => setSetting('immigrant', e.target.checked);
+  $('nov').oninput = e => setSetting('novelty', +e.target.value);
   $('cat').onchange = e => setSetting('category', e.target.value);
   $('vol').oninput = e => setSetting('volume', +e.target.value);
   $('locks').onclick = e => {
@@ -2635,6 +2806,7 @@ function sanitizeSettings(x) {
   if (typeof x.adventurousness === 'number') o.adventurousness = Math.max(0, Math.min(1, x.adventurousness));
   if (['module', 'uniform', 'blend'].includes(x.mode)) o.mode = x.mode;
   if (typeof x.immigrant === 'boolean') o.immigrant = x.immigrant;
+  if (typeof x.novelty === 'number') o.novelty = Math.max(0, Math.min(1, x.novelty));
   if (CATEGORY_DEFS[x.category]) o.category = x.category;
   if (Array.isArray(x.locks)) o.locks = x.locks.filter(id => LOCK_GROUPS.some(l => l.id === id));
   if (typeof x.volume === 'number') o.volume = Math.max(0, Math.min(1, x.volume));
@@ -2662,6 +2834,7 @@ async function activateSession(sess, nodes, gens) {
   renderSettings(); await refreshSessionList();
   if (!S.gen) await newRandom();
   refreshGrid(); renderFavs(); fitTree(); followLatest();
+  scheduleFeatureRecompute();
 }
 async function newSession() {
   if (S.busy || S.ap.running) return;
@@ -2685,7 +2858,7 @@ const KEYMAP = [
   ['S', 'Cycle stars on focused tile (0–3)'], ['X or right-click', 'Ban / unban'], ['F', 'Favourite'],
   ['Space', 'Breed'], ['N', 'New random generation'], ['P', 'Play all'], ['R', 'Replay focused (or inspector draft)'],
   ['Esc', 'Stop sound · close overlay · stop Autopilot'], ['Ctrl/Cmd + Z', 'Undo'], ['Ctrl/Cmd + Shift + Z, Ctrl + Y', 'Redo'],
-  ['[  ]', 'Adventurousness −/+ 0.05'], ['M', 'Cycle crossover mode'], ['I', 'Immigrant on/off'],
+  ['[  ]', 'Adventurousness −/+ 0.05'], ['M', 'Cycle crossover mode'], ['I', 'Immigrant on/off'], ['V', 'Novelty 0 / 0.25 / 0.5'],
   ['T', 'Tree full screen'], ['E', 'Inspector'], ['?', 'This help'],
 ];
 function toggleHelp() {
@@ -2735,6 +2908,7 @@ function onKey(e) {
     case 'BracketRight': setSetting('adventurousness', Math.min(1, Math.round((st().adventurousness + 0.05) * 20) / 20)); break;
     case 'KeyM': cycleMode(); break;
     case 'KeyI': setSetting('immigrant', !st().immigrant); toast(`Immigrant ${st().immigrant ? 'on' : 'off'}`); break;
+    case 'KeyV': { const v = st().novelty || 0, nv = v < 0.125 ? 0.25 : v < 0.375 ? 0.5 : 0; setSetting('novelty', nv); toast(`Novelty ${nv.toFixed(2)}`); break; }
     case 'KeyT': toggleTreeFull(); break;
     case 'KeyE': if ($('inspector').hidden) openInspector(n); else closeInspector(); break;
   }
@@ -2749,6 +2923,7 @@ window.__SB = Object.freeze({
   render: (code, cat) => { const r = renderCode(code); const why = cat ? reasonIn(r, cat) : r.reason; return { samples: r.samples, len: r.len, rejected: !!why, reason: why, reasonRelaxed: r.reasonRelaxed, loudness: r.loudness }; },
   renderRaw: code => { const { q, seed } = decode(code); const r = renderRaw(q, seed); return { samples: r.out.slice(0, r.len), len: r.len, maxN: r.maxN, invalid: r.invalid }; },
   cost: code => costOf(decode(code).q),
+  novelty: code => { const f = renderCode(code).features; return novelty(f, noveltyArchive(), []); },
   hue: code => hueOf(code),
   canonical: q => canonical(q),
   // fixture entries for codes (A-AC2): what the SB1 fixture records, computed by this build
@@ -2766,7 +2941,7 @@ window.__SB = Object.freeze({
   breed: () => breed(),
   setTestFlags: f => Object.assign(TEST_FLAGS, f),
   // test helpers (Playwright): pure engine functions and UI actions
-  engine: { randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
+  engine: { fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
   ui: { togglePick, cycleStars, toggleBan: id => toggleBan(nodeOf(id)), toggleFav: id => toggleFav(nodeOf(id)), undo, redo, newRandom, importCode, breedFromNode: id => breedFromNode(nodeOf(id)), openGeneration, importLineage, setSetting, nodes: () => [...S.nodes.values()].map(n => ({ ...n, features: undefined })), gens: () => [...S.gens.values()], treeView: () => ({ ...TV }), drawTree, fitTree, openInspector: id => openInspector(nodeOf(id)), keepEdit, runAutopilot, setReference: (code, name) => { const r = renderCode(code); S.reference = { name: name || 'reference', ...r }; renderRef(); refreshGrid(false); }, stopAutopilot: () => { S.ap.stop = true; }, syntheticTree: n => { const base = [...S.nodes.values()]; let prev = base.slice(-9); for (let i = 0; i < n; i++) { const p = prev[i % prev.length]; const nn = { id: uid('n'), sessionId: S.session.id, code: p.code, parents: [p.id], depth: p.depth + 1 + Math.floor(i / 400), origin: 'child', created: Date.now() + i }; S.nodes.set(nn.id, nn); placeNode(nn); if (i % 3 === 0) prev.push(nn); } drawTreeSoon(); } },
 });
 

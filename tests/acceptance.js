@@ -9,7 +9,7 @@ const path = require('path');
 const FILE = 'file://' + path.resolve(__dirname, '..', 'index.html');
 const SRC = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
 const results = [];
-let consoleProblems = [], foreignRequests = [];
+let consoleProblems = [], foreignRequests = [], ac13frame = null;
 
 function report(id, ok, detail = '') { results.push({ id, ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${id}  ${detail}`); }
 async function check(id, fn) {
@@ -210,7 +210,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     });
     return { ok: ts[5] < 1000, detail: `median ${Math.round(ts[5])} ms, max ${Math.round(ts[9])} ms` };
   });
-  await check('AC2.5 steering proxy (feature distance falls in 10 generations)', async () => {
+  await check('AC2.5 / A-AC12 steering: mean feature-distance ratio ≤ 0.6 after 10 generations', async () => {
     const r = await page.evaluate(() => {
       const E = __SB.engine; const ratios = [];
       for (let run = 0; run < 5; run++) {
@@ -227,7 +227,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       return ratios;
     });
     const better = r.filter(x => x < 1).length, mean = r.reduce((a, b) => a + b, 0) / r.length;
-    return { ok: better >= 4, detail: `ratios ${r.map(x => x.toFixed(2)).join(', ')} mean ${mean.toFixed(2)}` };
+    return { ok: better >= 4 && mean <= 0.6, detail: `ratios ${r.map(x => x.toFixed(2)).join(', ')} mean ${mean.toFixed(2)}` };
   });
   await check('AC2.6 undo/redo restores grid, picks and stars; tree keeps undone gen', async () => {
     const r = await page.evaluate(async () => {
@@ -353,7 +353,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
       for (let g = 0; g < 10; g++) {
         const st = __SB.state(); const idx = st.members.findIndex(m => !m.banned); __SB.ui.togglePick(idx); await __SB.breed();
         fb += __SB.state().lastBreed.fallbacks;
-        for (const m of __SB.state().members) if (m.origin === 'child' && m.parents.length) { kids++; if (__SB.engine.fdist(__SB.features(m.code), bf) < __SB.engine.BAN_RADIUS) near++; }
+        for (const m of __SB.state().members) if (m.origin === 'child' && m.parents.length && m.birthGenId === __SB.state().genId) { kids++; if (__SB.engine.fdist(__SB.features(m.code), bf) < __SB.engine.BAN_RADIUS) near++; }
       }
       __SB.ui.openGeneration(__SB.ui.nodes().find(n => n.id === banned.id).birthGenId); await new Promise(r => setTimeout(r, 50)); while (__SB.state().busy) await new Promise(r => setTimeout(r, 20));
       const marker = /BANNED/.test(document.getElementById('grid').textContent);
@@ -618,7 +618,7 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
   await check('A-AC7 harshness proxy: SB2 Anything sounds are not harsher than SB1 (≤ +5 points)', async () => {
     const r = await page.evaluate(() => {
       const E = __SB.engine, rngA = E.mulberry32(707), rngB = E.mulberry32(707);
-      const harsh = f => Math.pow(2, f[23] * 14) > 8000 || f[25] > 0.5;
+      const harsh = f => Math.pow(2, f[26] * 14) > 8000 || f[28] > 0.5; // centroid, flatness (A-D12 layout)
       let h1 = 0, n1 = 0, h2 = 0, n2 = 0;
       for (let i = 0; i < 500; i++) {
         const a = E.randomGenome('anything', rngA), sb1 = Uint16Array.from(a.q); for (let k = E.NG1; k < E.NG; k++) sb1[k] = E.SB1_FILL[k];
@@ -725,6 +725,98 @@ const breedNow = page => page.evaluate(async () => { await __SB.breed(); return 
     return { ok: !r.pwned && r.imgs === 0, detail: JSON.stringify(r) };
   });
 
+  // A-AC10/11 cell grid: centroid × flatness × log length × harmonicity, 6 bins each (fixed ranges)
+  const CELL = `(code => { const r = __SB.render(code, 'anything'); if (r.rejected) return null; const f = __SB.features(code);
+    const b = (v, lo, hi) => Math.max(0, Math.min(5, Math.floor((v - lo) / (hi - lo) * 6)));
+    return [b(f[26] * 14, 6, 14.5), b(f[28], 0, 0.8), b(Math.log2(r.len / 48000), -4, 3), b(f[32], 0, 1)].join(); })`;
+  await check('A-AC10 coverage: 1000 random SB2 Anything sounds fill ≥ 1.5× the cells of 1000 SB1 sounds', async () => {
+    const r = await page.evaluate(CELL => {
+      const cell = eval(CELL), E = __SB.engine, rng = E.mulberry32(4242), A = new Set(), B = new Set();
+      for (let i = 0; i < 1000; i++) {
+        const g = E.randomGenome('anything', rng), q1 = Uint16Array.from(g.q);
+        for (let k = E.NG1; k < E.NG; k++) q1[k] = E.SB1_FILL[k]; // the same draw with every SB2 gene at its SB1 value
+        const a = cell(__SB.encode(q1, g.seed)), b = cell(__SB.encode(g.q, g.seed)); if (a) A.add(a); if (b) B.add(b);
+      }
+      return { sb1: A.size, sb2: B.size, ratio: +(B.size / A.size).toFixed(2) };
+    }, CELL);
+    return { ok: r.ratio >= 1.5, detail: JSON.stringify(r) };
+  });
+  await check('A-AC11 novelty immigrants cover ≥ 1.15× the cells of plain immigrants over 20 breeds; ν = 0 without immigrant = first acceptable', async () => {
+    const run = async plain => {
+      const q = await newPage(browser, '?testseed=33');
+      const n = await q.evaluate(async ({ CELL, plain }) => {
+        __SB.engine.TEST_FLAGS.plainImmigrant = plain; __SB.ui.setSetting('category', 'anything'); __SB.ui.setSetting('immigrant', true);
+        for (let i = 0; i < 20; i++) { __SB.ui.togglePick(0); await __SB.breed(); }
+        const cell = eval(CELL), S = new Set(); for (const n of __SB.ui.nodes()) { const c = cell(n.code); if (c) S.add(c); }
+        return S.size;
+      }, { CELL, plain });
+      await q.context().close(); return n;
+    };
+    const nov = await run(false), plain = await run(true);
+    // with ν = 0 and no immigrant, the novelty archive must not change the grid
+    const same = await page.evaluate(async () => {
+      const E = __SB.engine, st = { mode: 'module', adventurousness: 0.35, category: 'anything', locks: [], novelty: 0 };
+      const p = E.randomGenome('anything', E.mulberry32(5)), parents = [{ ...p, w: 1 }];
+      const go = archive => E.fillSlots({ slotKinds: Array(8).fill('child'), parents, st, rng: E.mulberry32(9), bans: [], archive }).then(r => r.results.map(x => x.code).join());
+      const far = [new Float32Array(E.FEAT_N).fill(3)];
+      // first acceptable: the same 16 children, in index order, each slot taking the first safe one far enough from those placed
+      const rng = E.mulberry32(9), placed = [], expect = [];
+      for (let k = 0; k < 16; k++) { const ch = E.makeChild(parents, st, rng), code = __SB.encode(ch.q, ch.seed), rr = __SB.render(code, 'anything');
+        if (rr.rejected || expect.length >= 8) continue; const f = __SB.features(code);
+        if (!placed.length || Math.min(...placed.map(o => E.fdist(o, f))) >= E.TILE_MIN_DIST) { placed.push(f); expect.push(code); } }
+      const got = await go([]);
+      return got === (await go(far)) && got.startsWith(expect.join());
+    });
+    return { ok: nov >= 1.15 * plain && same, detail: JSON.stringify({ nov, plain, ratio: +(nov / plain).toFixed(2), nu0Unchanged: same }) };
+  });
+  await check('A-AC13 a session saved by the SB1 build opens; features recompute to v2 when idle; bans work before and after', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    let p = await newPage(browser, '?testseed=71', { context: ctx });
+    await p.evaluate(async () => { for (let i = 0; i < 4; i++) { __SB.ui.togglePick(i); await __SB.breed(); } });
+    const banId = await p.evaluate(() => __SB.state().members[3].id);
+    await p.evaluate(id => __SB.ui.toggleBan(id), banId);
+    await p.waitForTimeout(600);
+    // rewrite every stored node as the SB1 build saved it: 28 features and no featVer
+    await p.evaluate(() => new Promise(res => { const r = indexedDB.open('sound-breeder', 1); r.onsuccess = () => { const tx = r.result.transaction('nodes', 'readwrite'), st = tx.objectStore('nodes');
+      st.getAll().onsuccess = e => { for (const n of e.target.result) { delete n.featVer; n.features = new Float32Array(28).fill(0.2); st.put(n); } }; tx.oncomplete = () => { r.result.close(); res(); }; }; }));
+    await p.close();
+    p = await ctx.newPage();
+    p.on('pageerror', e => consoleProblems.push('pageerror: ' + e.message));
+    await p.addInitScript(() => { window.__long = []; new PerformanceObserver(l => { for (const e of l.getEntries()) window.__long.push(e.duration); }).observe({ entryTypes: ['longtask'] }); });
+    await p.goto(FILE + '?testseed=72'); await idle(p);
+    const r = await p.evaluate(async banId => {
+      const E = __SB.engine, stale0 = __SB.ui.nodes().filter(n => n.featVer !== E.FEAT_VER).length;
+      const banned = __SB.ui.nodes().find(n => n.id === banId), bf = __SB.features(banned.code);
+      // breed from the banned tile's sibling before the idle recompute has run
+      const sib = __SB.state().members.findIndex(m => m.id !== banId); __SB.ui.togglePick(sib); await __SB.breed();
+      const near = st => st.members.filter(m => m.origin === 'child' && m.birthGenId === st.genId && E.fdist(__SB.features(m.code), bf) < E.BAN_RADIUS && !m.fallback).length;
+      const nearBefore = near(__SB.state());
+      window.__long = [];
+      const t0 = performance.now(); while (__SB.ui.nodes().some(n => n.featVer !== E.FEAT_VER) && performance.now() - t0 < 20000) await new Promise(r => setTimeout(r, 200));
+      const longDuringIdle = Math.max(0, ...window.__long);
+      const stale1 = __SB.ui.nodes().filter(n => n.featVer !== E.FEAT_VER).length;
+      __SB.ui.togglePick(0); await __SB.breed();
+      return { stale0, stale1, nearBefore, nearAfter: near(__SB.state()), longDuringIdle: Math.round(longDuringIdle), stillBanned: __SB.ui.nodes().find(n => n.id === banId).banned };
+    }, banId);
+    await ctx.close();
+    ac13frame = r.longDuringIdle;
+    return { ok: r.stale0 > 9 && r.stale1 === 0 && r.stillBanned && r.nearBefore === 0 && r.nearAfter === 0, detail: JSON.stringify(r) };
+  });
+  // open (see SPEC log): one render cannot be split on the main thread, so a cold first render can exceed 50 ms
+  await check('A-AC13b no frame > 50 ms from the idle recompute', async () => ({ ok: ac13frame <= 50, detail: `longest long task while recomputing: ${ac13frame} ms` }));
+  await check('A-AC14 render budgets (A-D15): typical ≤ 40 ms median, worst case (8 s, every module, 16 events) ≤ 300 ms', async () => {
+    const r = await page.evaluate(() => {
+      const E = __SB.engine, rng = E.mulberry32(777), times = [];
+      const nOn = q => { const m = E.activeMask(q); let c = 0; for (let b = 0; b < 15; b++) if (m & (1 << b)) c++; return c; };
+      while (times.length < 150) { const g = E.randomGenome('anything', rng); if (nOn(g.q) > 4) continue; const c = __SB.encode(g.q, g.seed); const t0 = performance.now(); __SB.render(c, 'anything'); times.push(performance.now() - t0); }
+      times.sort((a, b) => a - b);
+      const g = new Float64Array(E.NG).fill(0.6); g[E.GI['gl.maxLen']] = 0.99; g[E.GI['rp.count']] = 0.99;
+      const worst = []; for (let k = 0; k < 3; k++) { g[0] = 0.6 + k * 0.01; const c = __SB.encode(Uint16Array.from(g, x => Math.round(x * 65535)), 9); const t0 = performance.now(); __SB.render(c, 'drones'); worst.push(performance.now() - t0); }
+      worst.sort((a, b) => a - b);
+      return { typicalMedian: +times[75].toFixed(1), typicalP95: +times[142].toFixed(1), worstMedian: Math.round(worst[1]) };
+    });
+    return { ok: r.typicalMedian <= 40 && r.worstMedian <= 300, detail: JSON.stringify(r) };
+  });
   await check('R6 a DC offset is not rumble', async () => {
     const r = await page.evaluate(() => { const x = new Float32Array(48000); for (let i = 0; i < x.length; i++) x[i] = 0.6 + 0.3 * Math.sin(2 * Math.PI * 440 * i / 48000) * Math.exp(-i / 12000); return __SB.safety(x, 'anything').reason; });
     return { ok: r !== 'rumble', detail: String(r) };
