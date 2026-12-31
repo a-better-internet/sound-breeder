@@ -1472,9 +1472,9 @@ function lpEnergy(x, len, fc) {
   for (let n = 0; n < len; n++) { const s = x[n], y = b0 * s + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = s; y2 = y1; y1 = y; e += y * y; }
   return e;
 }
-function isRumble(raw, len) {
+function isRumble(raw, len, scratch) {
   // a DC offset is not infrasound (the DC blocker removes it): take it out first with a ~5 Hz high-pass
-  const x = new Float32Array(len), R = 1 - 2 * Math.PI * 5 / SR;
+  const x = scratch && scratch.length >= len ? scratch : new Float32Array(len), R = 1 - 2 * Math.PI * 5 / SR;
   let px = 0, py = 0, eAll = 0;
   for (let n = 0; n < len; n++) { const s = raw[n]; py = s - px + R * py; px = s; x[n] = py; eAll += py * py; }
   return eAll > 0 && (lpEnergy(x, len, 25) / eAll > 0.5 || lpEnergy(x, len, 35) / eAll > 0.8);
@@ -1485,9 +1485,11 @@ function fdist(a, b) {
 }
 /** Sub excursion (A-D7): RMS of the < 80 Hz component over any 1 s window (250 ms hop), in dBFS. */
 const SUB_WIN = SR, SUB_HOP = SR / 4, SUB_LIMIT_DB = -16;
-function subRmsDb(x, len) {
+// scratch: a reused buffer of ≥ len + 1 (long-drone sections), so a 2-minute check does not allocate 46 MB of garbage
+function subRmsDb(x, len, scratch) {
   const a = 1 - Math.exp(-2 * Math.PI * 80 / SR);
-  const ps = new Float64Array(len + 1);
+  const ps = scratch && scratch.length >= len + 1 ? scratch : new Float64Array(len + 1);
+  ps[0] = 0; // every other entry is written before it is read
   let l1 = 0, l2 = 0;
   for (let n = 0; n < len; n++) { l1 += a * (x[n] - l1); l2 += a * (l1 - l2); ps[n + 1] = ps[n] + l2 * l2; }
   let ms = 0;
@@ -1624,12 +1626,14 @@ async function safetyLong(raw, total, ex, slice) {
   const E = EXCERPT_LEN, st = ex.long, Rdc = 1 - 2 * Math.PI * 20 / SR;
   let late = null;
   const fail = (why, n) => { if (!late) late = { reason: why, atSec: Math.max(E, n) / SR }; };
+  // one scratch pair for every section's rumble and sub checks (ED-AC5: temporary memory, not 12 fresh buffers)
+  const rumbleBuf = new Float32Array(LD_SECTION + SR), subBuf = new Float64Array(LD_SECTION + 1);
   // pass 1, per section: invalid and rumble checks on the raw signal, then the DC blocker in place from 8 s
   let px = st.dc.px, py = st.dc.py;
   for (let a = 0; a < total; a += LD_SECTION) {
     const b = Math.min(total, a + LD_SECTION);
     for (let n = a; n < b; n++) if (!(Math.abs(raw[n]) <= 1000)) { fail('invalid', n); raw.fill(0, E); raw.set(ex.samples.subarray(0, E), 0); return { samples: raw, len: total, late }; } // only the safe excerpt, then silence
-    if (b > E && isRumble(raw.subarray(Math.max(a, E - SR), b), b - Math.max(a, E - SR))) fail('rumble', a);
+    if (b > E && isRumble(raw.subarray(Math.max(a, E - SR), b), b - Math.max(a, E - SR), rumbleBuf)) fail('rumble', a);
     for (let n = Math.max(a, E); n < b; n++) { const s0 = raw[n]; py = s0 - px + Rdc * py; px = s0; raw[n] = py; }
     await slice();
   }
@@ -1695,7 +1699,7 @@ async function safetyLong(raw, total, ex, slice) {
     if (b <= E) continue;
     const f = computeFeatures(sec, b - a);
     if (f.centroid > 8000) fail('piercing', a);
-    else if (subRmsDb(sec, b - a) > SUB_LIMIT_DB) fail('sub excursion', a);
+    else if (subRmsDb(sec, b - a, subBuf) > SUB_LIMIT_DB) fail('sub excursion', a);
     await slice();
   }
   return { samples: raw, len: total, late };

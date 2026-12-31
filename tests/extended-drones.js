@@ -55,7 +55,7 @@ async function idle(page) {
 
 
 (async () => {
-  const browser = await chromium.launch({ args: ['--enable-precise-memory-info'] });
+  const browser = await chromium.launch({ args: ['--enable-precise-memory-info', '--js-flags=--expose-gc'] });
   const page = await newPage(browser);
 
   await check('ED-AC1 codec: SB4 round-trips; ext off gives SB3/SB2; SB4 without LONG damaged; SB5 newer; SB1-SB3 fixtures exact', async () => {
@@ -157,13 +157,16 @@ async function idle(page) {
       __SB.ui.setSetting('category', 'extdrones'); await __SB.ui.newRandom();
       await new Promise(r => setTimeout(r, 300));
       const ms = __SB.state().members, m = ms.find(x => T.E.longLenOf(__SB.decode(x.code).q) === 120) || ms[0];
+      // collect first, so the baseline holds no garbage from the breed; peak still counts the render's own garbage
+      if (window.gc) { gc(); gc(); }
       const h0 = performance.memory.usedJSHeapSize; let peak = h0; const iv = setInterval(() => { peak = Math.max(peak, performance.memory.usedJSHeapSize); }, 5);
       const t0 = performance.now(); await __SB.ui.playFull(m.id); const tPlay = performance.now() - t0;
-      clearInterval(iv);
+      clearInterval(iv); peak = Math.max(peak, performance.memory.usedJSHeapSize);
+      if (window.gc) { gc(); gc(); } const kept = performance.memory.usedJSHeapSize - h0;
       const t1 = performance.now(); await __SB.ui.exportWav(m.id); const tExp = performance.now() - t1, t2 = performance.now();
       let worst = 0; for (const [s, d] of window.__lt) if (s >= t0 && s < t2) worst = Math.max(worst, d);
       for (const x of ms.slice(0, 5)) await T.E.renderFull(x.code);
-      return { sec: T.E.longLenOf(__SB.decode(m.code).q), playMs: Math.round(tPlay), exportMs: Math.round(tExp), worstTask: Math.round(worst), heapMB: +((peak - h0) / 1048576).toFixed(1), longMB: +(__SB.state().longBytes / 1048576).toFixed(1) };
+      return { sec: T.E.longLenOf(__SB.decode(m.code).q), playMs: Math.round(tPlay), exportMs: Math.round(tExp), worstTask: Math.round(worst), heapMB: +((peak - h0) / 1048576).toFixed(1), keptMB: +(kept / 1048576).toFixed(1), longMB: +(__SB.state().longBytes / 1048576).toFixed(1) };
     });
     await p.context().close();
     const ok = r.playMs <= 6000 && r.worstTask <= 50 && r.heapMB <= 55 && r.longMB <= 48;
