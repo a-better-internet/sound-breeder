@@ -1023,3 +1023,5 @@ Status: **approved by the user on 2026-12-31 (defaults QEP1-QEP3: Extended only;
     - the click-free fade and the no-overlap scheduling are by construction and not measured (an `OfflineAudioContext` test would cover them);
     - an uncached excerpt still renders synchronously on hover (the same LD open item);
     - during the preview the waveform shows the 8 s excerpt under a 20 s position bar.
+  - **Full suites after the preview:** main 53/56 (A-AC13b passed this run; AC1.8, A-AC10, A-AC11 still fail as before), `long-drones.js` 13/14 (LD-AC7 breed time, as before), `ui.js` 5/5, `extended-drones.js` 10/11.
+  - **ED-AC5 heap is flaky (open):** peak heap growth during a 120 s Play full read 48-72 MB against the 55 MB bound. The build before the preview (3ae0899) reads 64-68 MB on the same machine today, and read 32-41 MB at build time, so this is not caused by the preview. The test samples peak `usedJSHeapSize`, which counts garbage that has not yet been collected. To do: measure after a forced GC, with `--js-flags=--expose-gc`, and/or cut the render's temporary allocations. The bound is unchanged.
