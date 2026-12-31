@@ -162,9 +162,9 @@ async function idle(page) {
       const h0 = performance.memory.usedJSHeapSize; let peak = h0; const iv = setInterval(() => { peak = Math.max(peak, performance.memory.usedJSHeapSize); }, 5);
       const t0 = performance.now(); await __SB.ui.playFull(m.id); const tPlay = performance.now() - t0;
       clearInterval(iv); peak = Math.max(peak, performance.memory.usedJSHeapSize);
-      if (window.gc) { gc(); gc(); } const kept = performance.memory.usedJSHeapSize - h0;
+      const g0 = performance.now(); if (window.gc) { gc(); gc(); } const g1 = performance.now(), kept = performance.memory.usedJSHeapSize - h0; // the test's own GC is not the app's task
       const t1 = performance.now(); await __SB.ui.exportWav(m.id); const tExp = performance.now() - t1, t2 = performance.now();
-      let worst = 0; for (const [s, d] of window.__lt) if (s >= t0 && s < t2) worst = Math.max(worst, d);
+      let worst = 0; for (const [s, d] of window.__lt) if (s >= t0 && s < t2 && !(s >= g0 - 1 && s < g1)) worst = Math.max(worst, d);
       for (const x of ms.slice(0, 5)) await T.E.renderFull(x.code);
       return { sec: T.E.longLenOf(__SB.decode(m.code).q), playMs: Math.round(tPlay), exportMs: Math.round(tExp), worstTask: Math.round(worst), heapMB: +((peak - h0) / 1048576).toFixed(1), keptMB: +(kept / 1048576).toFixed(1), longMB: +(__SB.state().longBytes / 1048576).toFixed(1) };
     });

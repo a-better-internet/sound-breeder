@@ -1024,4 +1024,8 @@ Status: **approved by the user on 2026-12-31 (defaults QEP1-QEP3: Extended only;
     - an uncached excerpt still renders synchronously on hover (the same LD open item);
     - during the preview the waveform shows the 8 s excerpt under a 20 s position bar.
   - **Full suites after the preview:** main 53/56 (A-AC13b passed this run; AC1.8, A-AC10, A-AC11 still fail as before), `long-drones.js` 13/14 (LD-AC7 breed time, as before), `ui.js` 5/5, `extended-drones.js` 10/11.
-  - **ED-AC5 heap is flaky (open):** peak heap growth during a 120 s Play full read 48-72 MB against the 55 MB bound. The build before the preview (3ae0899) reads 64-68 MB on the same machine today, and read 32-41 MB at build time, so this is not caused by the preview. The test samples peak `usedJSHeapSize`, which counts garbage that has not yet been collected. To do: measure after a forced GC, with `--js-flags=--expose-gc`, and/or cut the render's temporary allocations. The bound is unchanged.
+  - **ED-AC5 heap: fixed (2026-12-31).**
+    - **Cause:** `safetyLong` allocated a fresh 3.8 MB (`subRmsDb`) and 2 MB (`isRumble`) buffer for every 10 s section, about 69 MB of garbage per 2-minute render. Peak heap growth depended on when the GC ran: 48-75 MB.
+    - **Fix:** both take an optional scratch buffer, and `safetyLong` reuses one pair (only `ps[0]` needs resetting). Results are unchanged: every SB1/SB2/SB3 fixture matches, including the 12 full-sound hashes.
+    - **Measured:** peak growth is now 34-36 MB in every run. 22 MB is kept, which is the sound itself.
+    - **Test:** ED-AC5 collects garbage before its baseline, reports what is kept after a second GC, and leaves the test's own GC out of the long-task check. The 55 MB bound is unchanged. `extended-drones.js` is 11/11 on repeated runs.
