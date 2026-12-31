@@ -145,6 +145,9 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 #banner{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:60;background:var(--accent);color:#fff;border-radius:10px;padding:8px 16px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.4);pointer-events:none}
 #toast{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:70;background:#0d0b16;border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;opacity:0;transition:opacity .15s;pointer-events:none}
 #toast.show{opacity:1}
+.tile{position:relative}
+.pv-pos{position:absolute;left:8px;right:8px;bottom:52px;height:3px;border-radius:2px;background:rgba(233,230,245,.15);pointer-events:none}
+.pv-pos::after{content:"";position:absolute;left:0;top:0;bottom:0;width:calc(var(--pv, 0) * 100%);border-radius:2px;background:var(--text)}
 /* ---- UI polish (SPEC 6.10): shading is alpha over the palette ---- */
 body{background:radial-gradient(1200px 600px at 10% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%),
   radial-gradient(900px 500px at 110% 110%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%), var(--bg)}
@@ -327,6 +330,7 @@ const CEIL = 0.891;            // -1 dBFS limiter ceiling
 const FM_RATIOS = [0.25,0.5,1,1.5,2,2.5,3,3.5,4,5,6,7,1.414,2.76,3.14,4.83];
 const MAXLEN_S = [1, 1.5, 2, 3, 4, 5, 6, 8];
 const PREVIEW_SEC = 3;
+const EXT_PREVIEW_SEC = 20, EXT_PREVIEW_MARGIN = 4; // Extended drones: hover plays 20 s; 4 s more render for the rider's look-ahead (EP-D2', EP-D3')
 const REF_LEN = 144000;         // a reference keeps its first 3 s (D29)         // hover audition of long sounds (A-D16)
 // Median pairwise feature distance of 200 accepted random "Anything" sounds (testseed 1); measured, see SPEC decision log.
 const FEATURE_MEDIAN = 1.57; // features v2 (A-D12), recalibrated
@@ -784,7 +788,7 @@ function renderRaw(q, seed, stopAt = Infinity) { return RENDER_PLAIN(q, seed, st
  * gives the same samples. A one-shot render (pauseN = Infinity) never pauses and is the A1/A2 renderer unchanged.
  * At the end it returns { out, len, invalid, maxN }.
  */
-function* renderGen(q, seed, pauseN, outArr) {
+function* renderGen(q, seed, pauseN, outArr, capN = Infinity) {
   const v = new Float64Array(NG);
   for (let i = 0; i < NG; i++) v[i] = mapGene(i, q[i] / 65535);
   const P = id => v[GI[id]];
@@ -824,7 +828,7 @@ function* renderGen(q, seed, pauseN, outArr) {
 
   // a long render allocates only what it has been asked for, and grows when resumed
   // outArr (a full render) is the zeroed buffer of the right length that playback will use, so nothing is copied
-  let out = outArr && outArr.length === maxN ? outArr : new Float32Array(Math.min(maxN, pauseN));
+  let out = outArr && outArr.length === Math.min(maxN, capN) ? outArr : new Float32Array(Math.min(maxN, pauseN));
   const rngN = mulberry32(seed ^ 0x9E3779B9), rngS = mulberry32(seed ^ 0x85EBCA6B), rngP = mulberry32((seed + 0x632BE5AB) >>> 0);
   let ph1 = rngP(), ph2 = rngP(), mph1 = rngP(), mph2 = rngP();
   const lph = [rngP(), rngP()], lsh = [rngS() * 2 - 1, rngS() * 2 - 1];
@@ -948,7 +952,7 @@ function* renderGen(q, seed, pauseN, outArr) {
   if (f2On) updateF2(f2Fc);
 
   for (let n = 0; n < maxN; n++) {
-    if (n === pauseN) { pauseN = yield { n, out }; if (out.length < Math.min(maxN, pauseN)) { const o = new Float32Array(maxN); o.set(out); out = o; } } // grows once, to the full length
+    if (n === pauseN) { pauseN = yield { n, out }; if (out.length < Math.min(maxN, pauseN)) { const o = new Float32Array(Math.min(maxN, capN)); o.set(out); out = o; } } // grows once, to the full length (or capN: a 20 s preview, EP-D3)
     // ---- repeater: a new event restarts the envelopes and the exciter (A-D4) ----
     if (rpOn && nextEv < evT.length && n === evT[nextEv]) {
       evK = nextEv++; evStart = n; lev = Math.pow(rpDecay, evK); a0 = amp;
@@ -2633,8 +2637,10 @@ function unlockAudio() {
 function stopVoice(fade = 0.005) {
   const v = S.voice; if (!v || !S.ctx) return;
   const t = S.ctx.currentTime;
-  try { v.g.gain.cancelScheduledValues(t); v.g.gain.setValueAtTime(v.g.gain.value, t); v.g.gain.linearRampToValueAtTime(0, t + fade); v.src.stop(t + fade + 0.01); } catch (e) { /* already stopped */ }
-  S.voice = null;
+  try { v.g.gain.cancelScheduledValues(t); v.g.gain.setValueAtTime(v.g.gain.value, t); v.g.gain.linearRampToValueAtTime(0, t + fade); v.src.stop(t + fade + 0.01); if (v.cont) v.cont.stop(t + fade + 0.01); } catch (e) { /* already stopped */ }
+  S.voice = null; PV.gen++; // any stop also aborts a preview render (EP-D3')
+  if (v.onStop) v.onStop();
+  cancelAnimationFrame(PV.raf); document.querySelectorAll('.pv-pos').forEach(e => e.remove());
   document.querySelectorAll('.tile.playing').forEach(el => el.classList.remove('playing'));
 }
 /** Play a safety-processed buffer. Only buffers from safetyProcess ever reach this. */
@@ -2657,6 +2663,107 @@ function playBuffer(r, opts = {}) {
   src.onended = () => { if (S.voice === voice) { S.voice = null; if (opts.onEnd) opts.onEnd(); } };
   src.start(0, offset);
   S.voice = voice;
+  return voice;
+}
+/* ---------- Extended drones: the 20 s hover preview (EP-D1'-EP-D6') ---------- */
+const PV = { gen: 0, raf: 0, lock: Promise.resolve(), scratch: null, slices: 0 }, PREVIEW_CACHE = new Map(), PREVIEW_KEEP = 3; // code → samples 8-20 s (2.3 MB each)
+const EXT_OF = new Map();
+function isExtCode(code) { let v = EXT_OF.get(code); if (v === undefined) { try { v = extOn(decode(code).q); } catch (e) { v = false; } EXT_OF.set(code, v); } return v; }
+/**
+ * Samples 8-20 s of an Extended sound: the first 24 s rendered in slices and through safetyLong, so they continue
+ * the excerpt exactly. Returns null if aborted. A preview never sets n.late; only the full render does (EP-D4').
+ */
+const PV_ABORT = {};
+function previewTail(code, aborted) {
+  // one preview render at a time: a new one waits for the old one to stop at its next slice (they share the scratch buffer)
+  const job = PV.lock.then(() => previewTailNow(code, aborted)).catch(e => { if (e === PV_ABORT) return null; throw e; });
+  PV.lock = job.catch(() => {});
+  return job;
+}
+async function previewTailNow(code, aborted) {
+  const E = EXCERPT_LEN, P = EXT_PREVIEW_SEC * SR;
+  const hit = PREVIEW_CACHE.get(code); if (hit) { PREVIEW_CACHE.delete(code); PREVIEW_CACHE.set(code, hit); return hit; }
+  const full = LONG_CACHE.get(code);
+  let tail;
+  if (full) tail = full.samples.slice(E, P);
+  else {
+    const stop = () => aborted() || S.busy || S.ap.running || LONG_INFLIGHT.size > 0; // one long render at a time; Play full wins
+    if (TEST_FLAGS.previewDelayMs) await new Promise(r => setTimeout(r, TEST_FLAGS.previewDelayMs)); // tests force a late tail
+    if (stop()) return null;
+    let ex = RENDER_CACHE.get(code);
+    if (!ex) { ex = await renderCodeSliced(code); if (stop()) return null; }
+    if (!ex.long) return null;
+    const { q, seed } = decode(code), N = Math.min(Math.round(longLenOf(q) * SR), P + EXT_PREVIEW_MARGIN * SR);
+    // one reused, zeroed 24 s work buffer (EP-D3'): no 23 MB allocation per hover
+    if (!PV.scratch || PV.scratch.length !== N) PV.scratch = new Float32Array(N); else PV.scratch.fill(0);
+    let step = 2400, t0 = performance.now();
+    const gen = renderGen(q, seed, step, PV.scratch, N);
+    let r = gen.next();
+    while (!r.done && r.value.n < N) {
+      const ms = performance.now() - t0;
+      step = Math.max(2400, Math.min(192000, Math.round(step * Math.min(1.5, ms > 0 ? LONG_SLICE_MS / ms : 1.5))));
+      await yieldNow(); PV.slices++; if (stop()) return null; t0 = performance.now();
+      r = gen.next(Math.min(N, r.value.n + step));
+    }
+    const raw = r.value.out;
+    const safe = await safetyLong(raw, N, ex, async () => { await yieldNow(); PV.slices++; if (stop()) throw PV_ABORT; }); // stop the safety pass too
+    if (stop()) return null;
+    tail = safe.samples.slice(E, P); // a copy: the 24 s work buffer is dropped
+  }
+  PREVIEW_CACHE.set(code, tail);
+  while (PREVIEW_CACHE.size > PREVIEW_KEEP) PREVIEW_CACHE.delete(PREVIEW_CACHE.keys().next().value);
+  return tail;
+}
+/**
+ * Hover on an Extended tile: the 8 s excerpt starts at once; samples 8-20 s join exactly at 8 s on the audio clock.
+ * If they are late, the excerpt fades out over 20 ms and the rest fades in when ready (EP-D2').
+ */
+function playExtPreview(n, el) {
+  if (!S.ctx) return null;
+  if (S.ctx.state === 'suspended') S.ctx.resume();
+  stopVoice();
+  const ex = audioOf(n), g0 = dbToLin(-3), E = ex.len / SR;
+  const buf = S.ctx.createBuffer(1, ex.len, SR); buf.copyToChannel(ex.samples.subarray(0, ex.len), 0);
+  const src = S.ctx.createBufferSource(), g = S.ctx.createGain();
+  src.buffer = buf; src.connect(g); g.connect(S.master);
+  // start 20 ms ahead so the source begins exactly at t0 and the tail can follow at t0 + 8 s with no overlap
+  const t0 = S.ctx.currentTime + 0.02, tEnd = t0 + E;
+  g.gain.value = g0; g.gain.setValueAtTime(g0, tEnd - 0.02); g.gain.linearRampToValueAtTime(0, tEnd); // fallback fade, cancelled on hand-off
+  const voice = { src, g, buf, offset: 0, t0, code: n.code, opts: {}, preview: true, dur: EXT_PREVIEW_SEC, cont: null, contAt: 0, waiting: true };
+  const label = `first ${EXT_PREVIEW_SEC} s of ${fmtClock(ex.fullLen / SR)}`;
+  const cv = el.querySelector('.wave'), relabel = lab => { const cur = S.gen && nodeOf(S.gen.members[+el.dataset.slot]); if (cv && cur && cur.code === n.code) drawWave(cv, lab ? { ...ex, label: lab } : ex, hueOf(n.code)); };
+  const dropBar = () => { cancelAnimationFrame(PV.raf); el.querySelectorAll('.pv-pos').forEach(e => e.remove()); };
+  const end = () => { if (S.voice !== voice) return; S.voice = null; el.classList.remove('playing'); dropBar(); relabel(null); };
+  voice.onStop = () => { dropBar(); relabel(null); };
+  voice.label = label;
+  src.onended = () => { if (!voice.cont && !voice.waiting) end(); }; // while the tail is coming, the voice stays current
+  src.start(t0);
+  S.voice = voice;
+  relabel(label);
+  const gen = PV.gen;
+  // a thin bar under the waveform shows the position in the 20 s (audio time, so a late tail does not jump)
+  const bar = document.createElement('div'); bar.className = 'pv-pos'; bar.setAttribute('aria-hidden', 'true'); el.appendChild(bar);
+  const posAt = t => t < tEnd || !voice.cont ? Math.min(E, Math.max(0, t - t0)) : E + Math.max(0, t - voice.contAt);
+  const tick = () => { if (S.voice !== voice) return; bar.style.setProperty('--pv', Math.min(1, posAt(S.ctx.currentTime) / voice.dur)); PV.raf = requestAnimationFrame(tick); };
+  tick();
+  const noTail = () => { // no tail (Autopilot, a full render, an error): an honest 8 s
+    voice.waiting = false; if (S.voice !== voice) return;
+    voice.dur = E; voice.label = null; dropBar(); relabel(null);
+    if (S.ctx.currentTime >= tEnd) end();
+  };
+  previewTail(n.code, () => gen !== PV.gen || S.voice !== voice).then(tail => {
+    if (!tail || S.voice !== voice || gen !== PV.gen) return noTail();
+    const b2 = S.ctx.createBuffer(1, tail.length, SR); b2.copyToChannel(tail, 0);
+    const s2 = S.ctx.createBufferSource(); s2.buffer = b2; s2.connect(g);
+    const now = S.ctx.currentTime;
+    let start;
+    if (now < tEnd - 0.03) { g.gain.cancelScheduledValues(tEnd - 0.025); start = tEnd; } // seamless: sample 384 000 follows 383 999
+    else { voice.late = true; start = Math.max(now, tEnd) + 0.005; g.gain.cancelScheduledValues(start); g.gain.setValueAtTime(0, start); g.gain.linearRampToValueAtTime(g0, start + 0.02); }
+    const stopAt = start + tail.length / SR;
+    g.gain.setValueAtTime(g0, stopAt - 0.02); g.gain.linearRampToValueAtTime(0, stopAt);
+    s2.onended = end; s2.start(start);
+    voice.cont = s2; voice.contAt = start; voice.waiting = false;
+  }).catch(e => { console.warn('preview', e); noTail(); });
   return voice;
 }
 /* ---------- long drones: Play full, seek, export (LD-D9, LD-D11) ---------- */
@@ -2690,7 +2797,8 @@ async function playFull(n, offset = 0) {
   if (!n) return;
   if (!isLongCode(n.code)) { S.playToken++; return playNode(n); }
   if (!S.ctx) { toast('Click or press any key to enable sound first'); return; }
-  const token = ++S.playToken;
+  const token = ++S.playToken; // Play full stops a preview and its render (EP-D3')
+  if (S.voice && S.voice.preview) stopVoice(); else PV.gen++;
   LP.code = n.code; LP.wantOffset = offset;
   const full = await fullOf(n);
   if (token !== S.playToken) return; // another sound started while rendering
@@ -2780,7 +2888,9 @@ function playSlot(i, opts = {}) {
   const id = S.gen && S.gen.members[i];
   if (!id || S.pending) return;
   const el = tileEls[i];
-  const v = playNode(nodeOf(id), { ...opts, onEnd: () => el.classList.remove('playing') });
+  const n = nodeOf(id);
+  // hover and 1-9 on an Extended tile play the 20 s preview; Play all keeps its 1.5 s (EP-D2')
+  const v = opts.hover && n && isExtCode(n.code) ? playExtPreview(n, el) : playNode(n, { ...opts, onEnd: () => el.classList.remove('playing') });
   if (v) { document.querySelectorAll('.tile.playing').forEach(e => e.classList.remove('playing')); el.classList.add('playing'); }
 }
 function playAll() {
@@ -2834,7 +2944,7 @@ function buildGrid() {
         <button class="btn b-code" title="Copy genome code">Code</button>
       </div>`;
     let hoverT = 0;
-    el.addEventListener('pointerenter', () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (S.unlocked) { S.playToken++; playSlot(i, { maxSec: PREVIEW_SEC }); } }, 60); });
+    el.addEventListener('pointerenter', () => { clearTimeout(hoverT); hoverT = setTimeout(() => { if (S.unlocked) { S.playToken++; playSlot(i, { maxSec: PREVIEW_SEC, hover: true }); } }, 60); });
     el.addEventListener('pointerleave', () => clearTimeout(hoverT));
     el.addEventListener('focus', () => { S.focus = i; });
     el.addEventListener('click', e => {
@@ -2864,7 +2974,7 @@ function drawWave(canvas, r, hue) {
   const x = canvas.getContext('2d'); x.clearRect(0, 0, w, h);
   if (!r) return;
   const mid = h / 2, k = mid * 0.92 / CEIL, top = new Float32Array(w), bot = new Float32Array(w);
-  const cols = r.fullLen && WAVE_COLS.get(r.code);
+  const cols = r.fullLen && !r.label && WAVE_COLS.get(r.code); // a preview label shows the excerpt's own waveform
   let n = 0;
   if (cols) {
     const C = cols.length / 2;
@@ -2893,7 +3003,7 @@ function drawWave(canvas, r, hue) {
   }
   x.fillStyle = 'rgba(255,255,255,0.08)'; x.fillRect(0, mid, w, 1);
   // the length label sits on a dark backing so it stays readable over a loud waveform (UI-AC2)
-  const L = cols || r.fullLen ? (r.fullLen && (cols || r.len === r.fullLen) ? fmtClock(r.fullLen / SR) : `first 8 s of ${fmtClock(r.fullLen / SR)}`) : (r.len / SR).toFixed(2) + ' s';
+  const L = r.label ? r.label : cols || r.fullLen ? (r.fullLen && (cols || r.len === r.fullLen) ? fmtClock(r.fullLen / SR) : `first 8 s of ${fmtClock(r.fullLen / SR)}`) : (r.len / SR).toFixed(2) + ' s';
   x.font = `${11 * dpr}px system-ui, sans-serif`; x.textBaseline = 'top';
   const tw = x.measureText(L).width, pad = 4 * dpr;
   x.fillStyle = 'rgba(13,11,22,0.72)'; x.fillRect(w - tw - 2 * pad, 0, tw + 2 * pad, 15 * dpr);
@@ -2925,7 +3035,8 @@ function renderTile(i, full = true) {
   const stars = (!S.pending && gen.stars[id]) || 0;
   if (n.hue === undefined) n.hue = hueOf(n.code);
   const r = audioOf(n);
-  el.className = 'tile' + (picked ? ' picked' : '') + (n.banned ? ' banned' : '');
+  const pv = S.voice && S.voice.preview && S.voice.code === n.code && S.voice.label ? S.voice : null; // a redraw keeps a playing preview's state
+  el.className = 'tile' + (picked ? ' picked' : '') + (n.banned ? ' banned' : '') + (pv ? ' playing' : '');
   el.style.setProperty('--tint', `hsl(${n.hue} 60% 50% / 0.14)`); // the sheen and depth come from CSS (UI-D1)
   const role = S.pending || !gen ? '' : roleOf(n, gen);
   el.querySelector('.role').textContent = role;
@@ -2937,7 +3048,8 @@ function renderTile(i, full = true) {
   if (n.origin === 'edited') badges.push('<span title="Hand-edited">✎</span>');
   const why = reasonIn(r, st().category);
   if (why && ['import', 'edited', 'default'].includes(n.origin)) badges.push(`<span class="b-warn" title="Failed safety check: ${why}; played normalised and limited">⚠ ${why}</span>`);
-  if (r.fullLen) badges.push(`<span class="b-long" title="Long drone: hover plays 3 s of its first 8 s; R or Play full renders all ${fmtClock(r.fullLen / SR)}">long ${fmtClock(r.fullLen / SR)}</span>`);
+  const ext = r.fullLen && isExtCode(n.code);
+  if (r.fullLen) badges.push(`<span class="b-long" title="Long drone: hover plays ${ext ? `its first ${EXT_PREVIEW_SEC} s (Esc stops)` : '3 s of its first 8 s'}; R or Play full renders all ${fmtClock(r.fullLen / SR)}">long ${fmtClock(r.fullLen / SR)}</span>`);
   if (n.late) badges.push(`<span class="b-warn" title="A check failed after the first 8 s: ${n.late.reason}; played normalised and limited">⚠ ${n.late.reason} from ${fmtClock(n.late.atSec)}</span>`);
   if (!r.fullLen && r.len > PREVIEW_SEC * SR) badges.push(`<span class="b-prev" title="Hover plays a ${PREVIEW_SEC} s preview; Play, R and export use the full ${(r.len / SR).toFixed(1)} s">preview</span>`);
   if (sim !== null) badges.push(`<span class="sim" title="Similarity to target">${sim.toFixed(0)}%</span>`);
@@ -2947,8 +3059,9 @@ function renderTile(i, full = true) {
   el.querySelector('.b-star').setAttribute('aria-label', `${stars} of 3 stars`);
   const bf = el.querySelector('.b-fav'); bf.textContent = n.fav ? '★ Fav' : '☆ Fav'; bf.classList.toggle('on', !!n.fav);
   el.querySelector('.b-ban').classList.toggle('on', !!n.banned);
-  el.setAttribute('aria-label', `Tile ${i + 1}: ${role || 'sound'}${picked ? ', picked' : ''}${stars ? `, ${stars} stars` : ''}${n.banned ? ', banned' : ''}${n.fav ? ', favourite' : ''}`);
-  if (full) drawWave(canvas, r, n.hue);
+  el.setAttribute('aria-label', `Tile ${i + 1}: ${role || 'sound'}${picked ? ', picked' : ''}${stars ? `, ${stars} stars` : ''}${n.banned ? ', banned' : ''}${n.fav ? ', favourite' : ''}${isExtCode(n.code) ? `, hover or ${i + 1} plays a ${EXT_PREVIEW_SEC} s preview, Escape stops` : ''}`);
+  el.title = `Hover or press ${i + 1} to play${isExtCode(n.code) ? ` a ${EXT_PREVIEW_SEC} s preview (Esc stops)` : ''} · click to pick · right-click to ban`;
+  if (full) drawWave(canvas, pv ? { ...r, label: pv.label } : r, n.hue);
 }
 function refreshGrid() { for (let i = 0; i < 9; i++) renderTile(i); refreshHeader(); refreshPanelPlayer(); }
 function focusSlot(i, move = true) { S.focus = i; if (move) tileEls[i].focus(); refreshPanelPlayer(); }
@@ -3429,7 +3542,7 @@ async function switchSession(id) {
 
 /* ---------- keyboard (D22) ---------- */
 const KEYMAP = [
-  ['1 – 9', 'Play tile and focus it'], ['Shift + 1 – 9', 'Pick / unpick tile'], ['Enter', 'Pick focused tile'],
+  ['1 – 9', 'Play tile and focus it (a 90 s or 2:00 drone plays a 20 s preview; Esc stops)'], ['Shift + 1 – 9', 'Pick / unpick tile'], ['Enter', 'Pick focused tile'],
   ['S', 'Cycle stars on focused tile (0–3)'], ['X or right-click', 'Ban / unban'], ['F', 'Favourite'],
   ['Space', 'Breed'], ['N', 'New random generation'], ['P', 'Play all'], ['R', 'Replay focused (inspector draft; a long drone plays in full)'],
   ['Esc', 'Stop sound · close overlay · stop Autopilot'], ['Ctrl/Cmd + Z', 'Undo'], ['Ctrl/Cmd + Shift + Z, Ctrl + Y', 'Redo'],
@@ -3467,7 +3580,7 @@ function onKey(e) {
   const dm = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   if (dm) {
     const i = +dm[1] - 1; e.preventDefault();
-    if (e.shiftKey) { focusSlot(i); togglePick(i); } else { focusSlot(i); S.playToken++; playSlot(i, { maxSec: PREVIEW_SEC }); }
+    if (e.shiftKey) { focusSlot(i); togglePick(i); } else { focusSlot(i); S.playToken++; playSlot(i, { maxSec: PREVIEW_SEC, hover: true }); }
     return;
   }
   const n = S.gen && nodeOf(S.gen.members[S.focus]);
@@ -3512,7 +3625,7 @@ window.__SB = Object.freeze({
     picks: S.gen ? [...S.gen.picks] : [], stars: S.gen ? { ...S.gen.stars } : {}, settings: S.session ? JSON.parse(JSON.stringify(st())) : null,
     busy: S.busy, lastBreed: { ...S.lastBreed }, readyAt: S.readyAt, nodeCount: S.nodes.size, genCount: S.gens.size, dbOk: DB.ok, sessionId: S.session && S.session.id,
     audioRunning: !!(S.ctx && S.ctx.state === 'running'), playing: !!S.voice, redo: S.redo.length,
-    playingSec: S.voice ? S.voice.src.buffer.duration : 0, renderer: 'main', fallbacks: S.lastBreed.fallbacks, aborts: S.lastBreed.aborts, cacheBytes, longBytes: longBytes(),
+    playingSec: S.voice ? (S.voice.dur || S.voice.src.buffer.duration) : 0, previewCont: !!(S.voice && S.voice.cont), previewLate: !!(S.voice && S.voice.late), previewBytes: [...PREVIEW_CACHE.values()].reduce((a, t) => a + t.byteLength, 0), renderer: 'main', fallbacks: S.lastBreed.fallbacks, aborts: S.lastBreed.aborts, cacheBytes, longBytes: longBytes(),
     voiceOffset: S.voice ? S.voice.offset : null, voiceGain: S.voice ? S.voice.g.gain.value : null, voiceCode: S.voice ? S.voice.code : null, lpState: [...document.querySelectorAll('.lplayer .lp-state')].map(e => e.textContent),
   }),
   breed: () => breed(),
@@ -3520,7 +3633,7 @@ window.__SB = Object.freeze({
   full: async code => { const r = await renderFull(code); return { hash: fnv1a(r.samples.subarray(0, r.len)), len: r.len, late: r.late }; },
   setTestFlags: f => Object.assign(TEST_FLAGS, f),
   // test helpers (Playwright): pure engine functions and UI actions
-  engine: { isExtCat, longLenOf, extOn, EXT_GENE, renderFull, longBytes, safetyExcerpt, renderGen, isLongCat, longRule, EXCERPT_LEN, LIM_LOOK, fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
+  engine: { PV, previewTail, isExtCode, PREVIEW_CACHE, EXT_PREVIEW_SEC, isExtCat, longLenOf, extOn, EXT_GENE, renderFull, longBytes, safetyExcerpt, renderGen, isLongCat, longRule, EXCERPT_LEN, LIM_LOOK, fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
   activate: activateSession,
   ui: { playFull: id => playFull(nodeOf(id)), seekFull, exportWav: id => exportWav(nodeOf(id)), focusSlot, togglePick, cycleStars, toggleBan: id => toggleBan(nodeOf(id)), toggleFav: id => toggleFav(nodeOf(id)), undo, redo, newRandom, importCode, breedFromNode: id => breedFromNode(nodeOf(id)), openGeneration, importLineage, setSetting, nodes: () => [...S.nodes.values()].map(n => ({ ...n, features: undefined })), gens: () => [...S.gens.values()], treeView: () => ({ ...TV }), drawTree, fitTree, openInspector: id => openInspector(nodeOf(id)), keepEdit, runAutopilot, setReference: (code, name) => { const r = renderCode(code); S.reference = { name: name || 'reference', ...r }; renderRef(); refreshGrid(false); }, stopAutopilot: () => { S.ap.stop = true; }, syntheticTree: n => { const base = [...S.nodes.values()]; let prev = base.slice(-9); for (let i = 0; i < n; i++) { const p = prev[i % prev.length]; const nn = { id: uid('n'), sessionId: S.session.id, code: p.code, parents: [p.id], depth: p.depth + 1 + Math.floor(i / 400), origin: 'child', created: Date.now() + i }; S.nodes.set(nn.id, nn); placeNode(nn); if (i % 3 === 0) prev.push(nn); } drawTreeSoon(); } },
 });

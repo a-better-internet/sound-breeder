@@ -246,7 +246,7 @@ Status: **Stage A approved by the user on 2026-12-29 (all defaults); Stage B app
 
 ### 6.1 Goals
 1. Reach families the 43-gene synth cannot: bells, glass and metal (inharmonic partials), plucked and struck strings, rattles, bounces and ratchets (repeated events), vowels and talking tones, hi-hats and sub booms, lo-fi, ring and shifter tones, roomy tails, chaotic and glitchy movement, and long drones and textures.
-2. Keep every promise of sections 1-5: taste is the only skill, generations under 30 s (one listen through a grid stays ≤ 30 s, A-D16), breed-to-playable under 1 s, nothing lost, exact codes, safe levels.
+2. Keep every promise of sections 1-5: taste is the only skill, generations under 30 s (one listen through a grid stays ≤ 30 s, A-D16; tiles with `lg.ext` on are excepted by the user's choice, EP-D5'), breed-to-playable under 1 s, nothing lost, exact codes, safe levels.
 3. Every SB1 code stays bit-identical (same engine) in the SB2 build.
 4. Stage B (M6, brief done-when): "evolution can discover structures that the fixed synth cannot make".
 
@@ -414,7 +414,7 @@ If the budget is still missed after A2:
 - first shrink the child pool from 2× to 1.5× the child slots;
 - then build A3 (A-D16b).
 
-**A-D16. Listening time [A1] (amends D21).** Per-category caps keep a grid's total length ≤ 30 s (9 × ≤ 3 s) everywhere except Drones, Textures and Bells & metal. In those three, hover and number-key audition play a 3 s preview with a 20 ms fade. The play button, `R` and export use the full sound. A tile longer than 3 s shows its full length and a "preview" label.
+**A-D16. Listening time [A1] (amends D21).** Per-category caps keep a grid's total length ≤ 30 s (9 × ≤ 3 s) everywhere except Drones, Textures and Bells & metal. In those three, hover and number-key audition play a 3 s preview with a 20 ms fade. The play button, `R` and export use the full sound. A tile longer than 3 s shows its full length and a "preview" label. *Amended 2026-12-31 (EP-D5'):* a tile whose genome has `lg.ext` on plays a 20 s preview instead.
 
 **A-D16b. Web Workers [A3, only if needed] (QA7 decided).**
 - Sections 1-5 move into their own `<script id="engine">`. Its text starts a pool of blob-URL workers (min(4, hardwareConcurrency − 1), at least 1). This keeps one file and the section order.
@@ -448,7 +448,7 @@ If the budget is still missed after A2:
   - A 15 kHz, 1 s sine is `piercing` in every category; an 8 s full-scale 40 Hz drone is `sub excursion`; a 15 Hz sine is `rumble`.
   - A forced runaway stops rendering early.
 - ✓ **A-AC7 [A1]** Harshness proxy: the share of 500 random Anything sounds with centroid > 8 kHz or mean flatness > 0.5 is at most SB1's share + 5 points (same testseed).
-- ✓ **A-AC8 [A1]** Listening time: the median summed tile length of 20 random grids is ≤ 30 s in every category. In Drones, Textures and Bells, hover plays ≤ 3 s.
+- ✓ **A-AC8 [A1]** Listening time: the median summed tile length of 20 random grids is ≤ 30 s in every category. In Drones, Textures and Bells, hover plays ≤ 3 s. *(EP-D5': tiles with `lg.ext` on play ≤ 20.0 s and are left out of the 30 s sum.)*
 - ✓ **A-AC9 [A1]** Budget: across 500 scripted breeds (AC1.8 set, all 12 categories), no breed exceeds 60 renders or `BREED_COST`, and aborts = 0. A user code over the cost cap still renders and plays.
 - **A-AC10 [A2]** Coverage: 1000 random Anything SB2 sounds fill ≥ 1.5× as many cells as 1000 SB1 sounds. Both sets use v2 features, in a fixed 4-D grid (centroid × flatness × log length × harmonicity, 6 bins each).
 - **A-AC11 [A2]** Novelty, a non-circular check: from the same testseed, 20 breeds with novelty immigrants occupy ≥ 1.15× as many A-AC10 grid cells (counted over the whole tree) as 20 breeds with plain random immigrants. With ν = 0 and the immigrant off, the grid equals first-acceptable selection.
@@ -712,7 +712,7 @@ Rejection works as now. *Reason:* step 6's trim and fade, and the padding, broke
   - plays a buffer whose samples equal the full sound;
   - sets the voice gain at -3 dB below the volume.
 - **LD-AC10 Audition.**
-  - Hover plays ≤ 3 s, and the median summed hover length of 20 grids is ≤ 30 s.
+  - Hover plays ≤ 3 s, and the median summed hover length of 20 grids is ≤ 30 s. *(Except tiles with `lg.ext` on: 20 s, EP-D5'.)*
   - The seek buttons and `←`/`→` move playback by 10 s.
   - Every new control is in the tooltips and the `?` overlay.
 - **LD-AC11 Export.** The WAV is a valid RIFF, 48 kHz, mono, 16-bit, of lg.len·48 000 samples, equal to the full buffer quantised.
@@ -812,6 +812,27 @@ Status: **approved by the user on 2026-12-30 (defaults QED1-QED4: 90 and 120 s; 
   - UI.
 
   An SB3 fixture is recorded first.
+
+### 6.12 Extended-drone 20 s preview: approved
+Status: **approved by the user on 2026-12-31 (defaults QEP1-QEP3: Extended only; hover plays it; it plays on after the pointer leaves).** The source is `docs/proposals/extended-preview.md`; its §6 revisions are binding (Option B, breeding on 20 s, was withdrawn: it would change the samples of existing SB4 codes).
+- **EP-D1' Scope:** any tile whose genome has `lg.ext` on (90 or 120 s), in any category. Every other tile keeps the 3 s hover.
+- **EP-D2' Playback:**
+  - **Start:** hover or 1-9 starts the exact 8 s excerpt at once. The tile's first 24 s render in slices (`previewTail`), and samples 8-20 s start exactly at 8 s on the audio clock, through the same gain node.
+  - **Length and level:** 20 s with a 20 ms end fade, at Play full's −3 dB trim. A late render fades the excerpt out and the rest in, over 20 ms each.
+  - **Stopping:** it plays on after the pointer leaves (D21). Esc, Stop, another tile, a breed or Play full stop it.
+  - **Unchanged:** Play all (1.5 s), and Play in the tree and the node card.
+- **EP-D3' One long render at a time:**
+  - a preview render stops between slices on any stop, a breed, Autopilot or a running full render;
+  - Play full never waits behind it;
+  - `renderGen`'s new `capN` keeps the work buffer at 24 s, and only the 12 s tail is kept;
+  - `PREVIEW_CACHE` holds the last 3 tails (≤ 7 MB); a cached full sound is used directly;
+  - nothing is pre-rendered.
+- **EP-D4' Safety:** the tail comes from `safetyLong`, like the full sound. A preview never writes `n.late`.
+- **EP-D5' Listening time:** A-D16, A-AC8, goal 2 and LD-AC10 are amended: tiles with `lg.ext` on play ≤ 20.0 s on hover and 1-9, and are left out of the 30 s sum.
+- **EP-D6' UI:**
+  - while it plays, the waveform label reads "first 20 s of 2:00", with a position bar under the waveform;
+  - the tile's `aria-label`, the `b-long` tooltip and the help overlay name the 20 s preview and that Esc stops it.
+- **EP-AC1'-AC4'** as in the proposal: `tests/extended-preview.js`.
 
 ## 7. Decision log
 - **2026-12-29** Spec drafted from `docs/BRIEF.md`: scope M1-M5 (Autopilot simplified to feature distance), M6 deferred; decisions D1-D30 proposed. `FEATURE_MEDIAN` to be calibrated and recorded here by the M1 builder.
@@ -975,3 +996,30 @@ Status: **approved by the user on 2026-12-30 (defaults QED1-QED4: 90 and 120 s; 
   - **Review fixes:** the category beats locks (a locked Long drone group no longer keeps Extended children unextended, or long-category children short; ED-AC6c); the 30 s button keeps its LD rule; nodes of a newer format are hidden on opening a session, with a message (ED-AC8). §6.5 renumbered: Stage B is now SB6 (SB5 is reserved for the deferred long genes).
   - **Tests:** `tests/extended-drones.js` 11/11 (ED-AC1-AC8 plus 6b/6c; dead sections 0, 120 s Play full ≤ 6 s). SB1/SB2/SB3 fixtures exact, including 12 full-sound hashes. Main suite 52/56 and `tests/long-drones.js` 13/14, the same failures as the LD build: AC1.8 and LD-AC7 (long breed time, median 2.7 s; AC1.8 fallbacks 46/100 now that breeds include Extended), A-AC10, A-AC11, A-AC13b. Test updates: A-AC1/A-AC3 (107 genes, SB5 "newer"); AC1.3/A-AC8/LD-AC12 treat Extended drones as long; LD-AC8 uses the 48 MB budget (ED-D5 supersedes the 2-entry cache).
   - **Still open:** no heap test for the favourites ZIP itself; the player's 60/90 s buttons wrap to a second row in the narrow panel; the items still open from LD (uncached long excerpts in the inspector and tree, LD-AC7 breed time, LD-AC14 manual check); A-AC10, A-AC11, A-AC13b open since A2.
+- **2026-12-31** User approved the 20 s Extended preview (6.12, defaults QEP1-QEP3). Built.
+  - **Build:**
+    - hover and 1-9 on a tile with `lg.ext` on play the 8 s excerpt, then hand off sample-exactly at 8 s to a 12 s tail rendered in slices (`previewTail`: 24 s through `safetyLong`, one reused 24 s scratch buffer, one render at a time);
+    - `renderGen` gets a `capN` argument;
+    - `PREVIEW_CACHE` keeps 3 tails;
+    - Play full, Esc, Stop, another tile, a breed or Autopilot stop it.
+  - **Review fixes:**
+    - a late tail no longer ends the preview at 8 s;
+    - the excerpt starts 20 ms ahead, so the hand-off cannot overlap;
+    - an old voice's end no longer clears a new preview's label;
+    - an aborted render also stops its safety pass (throws between slices);
+    - with no tail coming, the UI falls back to an honest 8 s;
+    - a tile redraw keeps the playing state and label;
+    - Play full stops a playing preview;
+    - the tile tooltip mentions 20 s and Esc.
+  - **Tests:** `tests/extended-preview.js` 6/6:
+    - the hand-off is exact on 7 forced cases;
+    - hover plays 20 s and ends by 21 s, with no task > 50 ms;
+    - a forced late tail plays on;
+    - re-hover and redraw keep the state;
+    - aborts stop within one slice;
+    - the cache holds 6.6 MB;
+    - Long-drone tiles keep 3 s.
+  - **Open:**
+    - the click-free fade and the no-overlap scheduling are by construction and not measured (an `OfflineAudioContext` test would cover them);
+    - an uncached excerpt still renders synchronously on hover (the same LD open item);
+    - during the preview the waveform shows the 8 s excerpt under a 20 s position bar.
