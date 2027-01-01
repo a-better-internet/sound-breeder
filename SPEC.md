@@ -1066,3 +1066,8 @@ Status: **approved by the user on 2027-01-01 (defaults QCL1'-QCL3, QVF).** The s
   - **Chromium note:** the browser holds back rapid downloads after about 10 from one page ("allow multiple downloads"). DL-AC1' downloads 3 tiles and checks all 9 names through `wavName`.
   - **Tests:** `tests/lengths-download.js` 7/7, including 448 bred children that all fit and 54/54 seeded grids identical to the previous build.
   - **Next:** the wider-sounds spike (VF-S1').
+  - **Full suites after 6.13:**
+    - main 52/56 (AC1.8, A-AC10, A-AC11, A-AC13b: all open before);
+    - `long-drones.js` 13/14 (LD-AC7, open);
+    - `extended-drones.js` 11/11, `extended-preview.js` 6/6, `ui.js` 5/5.
+    - AC1.8's fallbacks rose from 46 to 97 per 100 breeds, as the critique predicted. That script breeds into a different category each time, so its parents no longer fit and are not carried, leaving more child slots per breed. Fallbacks are safe first candidates and not part of the pass rule. AC1.8 still fails on its slowest breed (3.9 s, against 3.4-4.4 s before).
