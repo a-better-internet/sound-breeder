@@ -83,7 +83,7 @@ PITCH (1, 6) · OSC1 timbre (0, 2-4) · OSC2 timbre (5, 7-9) · NOISE (10-12) ·
 **D6. Tile colour.** hue = (o1.wave·40 + fl.cutoff·160 + ns.level·100 + o1.fmDepth·60) mod 360; waveform stroke `hsl(h 60% 65%)`, tile tint same hue at 14 % alpha over `#262238`. State is never colour-only.
 
 ### Categories
-**D7. Categories restrict normalised gene values, not the mapping.** Each category is a list of [lo, hi] ranges on g. Random genomes (generation 0, immigrants, "New random") are drawn uniformly inside the ranges; children are clamped into them after mutation (reflect at bounds). Parents are never altered. Choosing "Anything" removes all clamps except the Anything baseline. *Reason:* genome codes stay category-independent; the category is stored as node metadata only. (Open question Q4.)
+**D7. Categories restrict normalised gene values, not the mapping.** Each category is a list of [lo, hi] ranges on g. Random genomes (generation 0, immigrants, "New random") are drawn uniformly inside the ranges; children are clamped into them after mutation (reflect at bounds). Parents are never altered. Choosing "Anything" removes all clamps except the Anything baseline. *Reason:* genome codes stay category-independent; the category is stored as node metadata only. (Open question Q4.) *Amended 2027-01-01 (CL-D1'):* children, immigrants and the default are fitted to the category's length: `gl.maxLen` always, and in Drums, UI blips, Impacts and Plucks also hold, sustain, decay and release, even when their group is locked.
 
 Baseline (applies to every category unless overridden): fl.reso [0,0.85], cb.feedback [0.1,0.9], dl.feedback [0,0.8], dr.drive [0,0.6], o1.pitch [0,0.8], o1.fmDepth [0,0.7], o2.fmDepth [0,0.7]; everything else [0,1]. *Reason:* the full ranges (4 kHz saw fundamentals, FM index 12, +36 dB drive) make "Anything" grids shrill; the inspector can still reach the full range.
 
@@ -116,7 +116,7 @@ Loudness in AC1.3 is measured on the final buffer (after limiting and trimming).
 
 **D10. Live output guard.** One voice at a time: source → voice gain (for fades) → user volume gain (default 0.7, max 1.0) → destination. No DynamicsCompressorNode: every buffer is already limited to -1 dBFS, and the compressor's soft knee and automatic make-up gain would colour the sound. Starting a new sound fades the previous one out over 5 ms.
 
-**D11. Audio unlock.** Rendering needs no AudioContext (D1), so generation 0 renders and draws on load. The AudioContext is created on the first `pointerdown`/`keydown`. Until then a non-blocking banner says "Click or press any key to enable sound"; that first click does not pick a tile. Hover does nothing audible before unlock and logs no errors.
+**D11. Audio unlock.** Rendering needs no AudioContext (D1), so generation 0 renders and draws on load. The AudioContext is created on the first `pointerdown`/`keydown`. Until then a non-blocking banner says "Click or press any key to enable sound"; that first click does not pick a tile. Hover does nothing audible before unlock and logs no errors. *Amended 2027-01-01 (DL-D1'):* a first click on a tile's WAV or Code button goes through, because neither picks nor plays.
 
 ### Features and distances
 **D12. Feature vector (28 numbers), computed once per accepted render and cached on the node.** Frames: 1024-point Hann FFT, hop 512, on the normalised sound.
@@ -126,7 +126,7 @@ Loudness in AC1.3 is measured on the final buffer (after limiting and trimming).
 Distance = weighted Euclidean. The builder computes the median pairwise distance **M** of 200 random "Anything" sounds (fixed test seed) once, hard-codes it as `FEATURE_MEDIAN`, and records the value in the decision log. Thresholds are multiples of M: `TILE_MIN_DIST = 0.08·M`, `BAN_RADIUS = 0.30·M`, similarity = 100·exp(-d/M) %. *Reason:* one perceptual measure for diversity, bans and Autopilot; gene distance misses silent genes (e.g. noise tone when noise level is 0).
 
 ### Breeding
-**D13. Generation composition (always 9 tiles).** Slots 1..k: the k picked parents (1-4) carried over unchanged, in pick order. Last slot: one immigrant if the toggle is on (default on). The rest are children. Tiles show a "parent" / "new" label.
+**D13. Generation composition (always 9 tiles).** Slots 1..k: the k picked parents (1-4) carried over unchanged, in pick order. Last slot: one immigrant if the toggle is on (default on). The rest are children. Tiles show a "parent" / "new" label. *Amended 2027-01-01 (CL-D2'):* a picked parent that doesn't fit the breed's category (CL-D0) is used for its genes but not carried; its slot gets a child. Import is exempt.
 
 **D14. Candidate loop per child slot, with hard budgets.** Make a candidate (D15-D17), render, run safety, then check distances: to every ban ≥ BAN_RADIUS, and to every *child or immigrant* already placed in this grid ≥ TILE_MIN_DIST. Children are not compared with the carried-over parents: at low adventurousness they are meant to sit close to them. Each slot gets **8 tries in all**, shared between safety and distance failures. The best try is kept if none passes all checks: the highest minimum distance among safe tries. If no try was safe, an immigrant is tried 4 times, then a built-in safe default genome. A whole breed has a **budget of 45 renders**; once it is spent, every remaining slot takes its first safe candidate, or the default genome. Each fallback is counted in `__SB.state().lastBreed.fallbacks`. Rendering yields to the browser between candidates, tiles appear as they finish, and Breed is disabled until the grid is complete. Every loop in the engine has an explicit cap. The breeding RNG is `mulberry32`, seeded from `Math.random` at boot or from the URL `?testseed=N` (tests). Breeding randomness is not part of the genome.
 
@@ -141,16 +141,16 @@ Distance = weighted Euclidean. The builder computes the median pairwise distance
 
 **D17. Mutation**, adventurousness a ∈ [0,1] (default 0.35, step 0.05): σ = 0.005 + 0.12·a^1.5. Each unlocked continuous gene: with p = 0.25 + 0.5a add N(0, σ); independently, with p = 0.02 + 0.08a jump to uniform within its category range. Disc genes only change by a jump (p doubled) to a different bin; a disc gene whose category range holds only one bin is skipped. Reflect at range bounds, then quantise. If no gene changed, force one N(0, max(σ, 0.02)) nudge on a random unlocked continuous gene; if there is none, the child stays an unchanged copy (no further loop).
 
-**D18. Locks.** Locked groups (D5) are copied from the primary parent into every child after crossover and are never mutated. Locks also apply to immigrants when a parent exists (the whole generation shares the locked part). Locks persist in session settings; locking everything shows "All groups locked: children will equal the parent" and disables Breed.
+**D18. Locks.** Locked groups (D5) are copied from the primary parent into every child after crossover and are never mutated. Locks also apply to immigrants when a parent exists (the whole generation shares the locked part). Locks persist in session settings; locking everything shows "All groups locked: children will equal the parent" and disables Breed. *Amended 2027-01-01:* the category's length rules (CL-D1') override locks, as LONG and `lg.ext` already do (LD-D1, ED-D1).
 
 **D19. Bans.** Right-click, ban button or X on a tile. A banned tile cannot be picked (banning unpicks). Bans are session-wide and apply to all later breeding (most recent 200 used). Unban via the tile or tree node card.
 
-**D20. Undo/redo covers grid-changing actions only:** breed, new random, open generation, breed from tree node, autopilot run (one step), inspector commit, code import. Undo shows the previous grid with its picks and stars; the abandoned generation stays in the tree. Redo stack is in memory; the undo chain is the persisted `prevGenId` links, except that an autopilot run's last generation stores `undoTo` = the generation before the run, and undo follows `undoTo` when it is set. Picks, stars, bans, favourites and settings are not undo steps (each is one click to reverse).
+**D20. Undo/redo covers grid-changing actions only:** breed, new random, open generation, breed from tree node, autopilot run (one step), inspector commit, code import. Undo shows the previous grid with its picks and stars; the abandoned generation stays in the tree. Redo stack is in memory; the undo chain is the persisted `prevGenId` links, except that an autopilot run's last generation stores `undoTo` = the generation before the run, and undo follows `undoTo` when it is set. Picks, stars, bans, favourites and settings are not undo steps (each is one click to reverse). *Amended 2027-01-01 (CL-D3'):* each generation stores its category; undo, redo and open restore it in the dropdown.
 
 ### UI and interaction
 **D21. Audition.** Pointer resting on a tile for 60 ms plays it (sweeping across tiles does not fire a burst). Moving to another tile switches; leaving lets it finish. Click on the tile body toggles pick and does not restart playback. Every tile also has visible buttons: pick (checkbox), stars (cycles 0-3), ban, favourite, copy code, and a mini waveform. Touch is not a target for the first prototype, but tap plays and the pick button picks. Max 4 picks; a 5th shows an inline note "Up to 4 parents".
 
-**D22. Keyboard map** (ignored while typing in inputs; uses `event.code` so Shift+digits work on all layouts):
+**D22. Keyboard map** (ignored while typing in inputs; uses `event.code` so Shift+digits work on all layouts): *Added 2027-01-01:* `W` downloads the focused tile as WAV.
 `1`-`9` play tile and focus it · `Shift+1`-`9` pick/unpick · `Enter` pick focused · `S` cycle stars · `X` ban · `F` favourite · `Space` breed · `N` new random generation · `P` play all (1-9 in order, each capped at 1.5 s, 150 ms gaps) · `R` replay focused · `Esc` stop sound / close overlay / stop Autopilot · `Ctrl/Cmd+Z` undo · `Ctrl/Cmd+Shift+Z` or `Ctrl+Y` redo · `[` `]` adventurousness ∓0.05 · `M` cycle crossover mode · `I` immigrant toggle · `T` tree full screen · `E` inspector · `?` help overlay (matched on `event.key`, the only key not matched on `event.code`). Space is handled globally (prevents default) except in text fields, selects and sliders.
 
 **D23. Layout.** Header: title, generation counter "Gen N", Breed, Undo, Redo, New random, Session menu, volume, help. Grid 3×3 top-left; right panel: adventurousness slider, crossover segmented control, immigrant toggle, category select, lock toggles (11, each with lock icon + label), favourites list, reference/Autopilot block. Tree along the bottom (~30 % height), expandable to full screen. Inspector is a drawer from the right.
@@ -169,7 +169,7 @@ Distance = weighted Euclidean. The builder computes the median pairwise distance
 - `generations` {id, sessionId, depth, prevGenId, members[9 nodeId], picks[nodeId], stars {nodeId: n}, mode, adventurousness, autopilot bool, created}; index on sessionId
 Writes happen in one transaction per generation; settings writes debounced 500 ms. Rendered buffers are not stored; an in-memory LRU keeps 300. If IndexedDB is unavailable, the app runs from memory and shows "Not saving: storage unavailable". The last open session id lives in `localStorage`. Sessions: New and switch only in the first prototype (rename and delete are deferred).
 
-**D28. Export/import.**
+**D28. Export/import.** *Amended 2027-01-01 (DL-D2'):* WAV names are `sound-breeder-<category>-<8-hex FNV-1a of the code>.wav`, with `fav-NN-` before them in the ZIP. Lineage export keeps each node's and generation's category.
 - Code: copy button on tiles and node cards; a "Paste code" field imports a sound as an `import` root and opens a generation with it in slot 1 and 8 mutants (one undo step). `index.html#SB1-…` loads the code the same way on boot.
 - WAV: 16-bit PCM, 48 kHz, mono, the exact normalised and limited buffer (TPDF dither off for determinism). "Export favourites" downloads one store-only ZIP (hand-written, ~60 lines) with one WAV per favourite plus `codes.txt`.
 - Lineage JSON: `{format:"sound-breeder-lineage", version:1, exported, session, nodes:[{id, code, parents, depth, origin, fav, banned}], generations:[…]}` (no features; they are recomputed on import). Export the whole session (node-plus-ancestors export is deferred). Importing JSON creates a new session; invalid files get an in-page error.
@@ -198,7 +198,7 @@ M1 Genome
 - **AC1.7** Manual (user): nine random sounds in each category are varied, listenable and never uncomfortably loud at default volume.
 
 M2 Evolve
-- **AC2.1** Breed is disabled with 0 picks; with k = 1-4 picks the new grid has the k parents unchanged (same codes) in slots 1..k, the immigrant (if on) in slot 9, children elsewhere.
+- **AC2.1** Breed is disabled with 0 picks; with k = 1-4 picks the new grid has the k parents unchanged (same codes) in slots 1..k, the immigrant (if on) in slot 9, children elsewhere. *(CL-D2': only parents that fit the category are carried.)*
 - **AC2.2** Uniform, Module and Blend each produce children whose genes come from the parents as defined in D16 (unit check via `__SB` with adventurousness 0 and mutation disabled by a test flag).
 - **AC2.3** Higher adventurousness gives larger mean gene change per child (a = 0.1 vs 0.9 over 100 children, mean |Δg| strictly larger).
 - **AC2.4** Breed-to-grid-ready (all 9 rendered and drawn) median < 1000 ms over 10 breeds in headless Chromium.
@@ -834,6 +834,25 @@ Status: **approved by the user on 2026-12-31 (defaults QEP1-QEP3: Extended only;
   - the tile's `aria-label`, the `b-long` tooltip and the help overlay name the 20 s preview and that Esc stops it.
 - **EP-AC1'-AC4'** as in the proposal: `tests/extended-preview.js`.
 
+### 6.13 Category lengths and tile download: approved
+Status: **approved by the user on 2027-01-01 (defaults QCL1'-QCL3, QVF).** The source is `docs/proposals/lengths-download-breadth.md`; its §7 is binding.
+- **CL-D0 `fits(q, cat)`:**
+  - Long drones: LONG on, `lg.ext` off;
+  - Extended drones: `lg.ext` on;
+  - every other category: LONG off, and the `gl.maxLen` cap inside the category's bins. Categories capped at ≤ 3 s accept any shorter cap (no lower bound); Bells (2-6 s), Drones and Textures (4-8 s) keep theirs.
+- **CL-D1' Length beats locks:** `longRule` clamps `gl.maxLen` (by bin, to the nearest allowed bin) and, in Drums, UI blips, Impacts and Plucks, hold, sustain, decay and release (QCL3).
+  - *Deviation:* sustain was added to QCL3's list, because a locked drone sustain with a short hold still gives a held tone.
+- **CL-D2' Unfit parents are not carried** (D13 amended). Import is exempt.
+- **CL-D3' A switch keeps the grid** (QCL1').
+  - Each generation stores its category; undo, redo and open restore it.
+  - A bar over the grid reads "This grid is X · New Y grid · Space breeds into Y".
+  - Unfit tiles carry a text label ("from X · 0:30", or "doesn't fit Y · 0:30" for imports and edits), which replaces their "long" badge and is in the tile's `aria-label`.
+- **CL-D4'** Imports, pasted codes and Keep edit keep their length. An edit takes its grid's category, not the dropdown's.
+- **CL-D5'** Lengths are kept as they are (QCL2').
+- **DL-D1'** Each tile has a ⤓ WAV button (icon only under 300 px) and `W`. A long drone downloads in full, a repeat click is ignored while it renders, and a download stops an Extended preview. At ≤ 260 px the Fav label is icon-only too, so the tile bar fits at 1024 px (it already overflowed there before).
+- **DL-D2'** File names use `<category>-<fnv1a of the code>`, so 9 tiles give 9 names. Export WAV and the ZIP use the same scheme.
+- **CL-AC1'-DL-AC2'** are in `tests/lengths-download.js`. The seeded-grid fixture `tests/fixtures/cat-seeded.json` (Anything, Drums, Drones, Bells, Plucks) was recorded from the build before this change.
+
 ## 7. Decision log
 - **2026-12-29** Spec drafted from `docs/BRIEF.md`: scope M1-M5 (Autopilot simplified to feature distance), M6 deferred; decisions D1-D30 proposed. `FEATURE_MEDIAN` to be calibrated and recorded here by the M1 builder.
 - **2026-12-29** Critique pass folded in: hard render budgets and capped loops (D14, D17, AC1.8); no tile-distance check against carried-over parents; user codes never rejected (D9); determinism reworded to same-engine bit-exact (D2); compressor removed from live output (D10); autopilot undo via `undoTo` (D20); safer Anything baseline and 8 kHz piercing limit (D7, D9); early render stop (D1); lock > category precedence; scope trimmed (session rename/delete, ancestor-only export); AC1.5, AC2.5, AC3.4 and AC4.3 made testable. Q2 and Q5 decided without the user; Q7 added.
@@ -1029,3 +1048,21 @@ Status: **approved by the user on 2026-12-31 (defaults QEP1-QEP3: Extended only;
     - **Fix:** both take an optional scratch buffer, and `safetyLong` reuses one pair (only `ps[0]` needs resetting). Results are unchanged: every SB1/SB2/SB3 fixture matches, including the 12 full-sound hashes.
     - **Measured:** peak growth is now 34-36 MB in every run. 22 MB is kept, which is the sound itself.
     - **Test:** ED-AC5 collects garbage before its baseline, reports what is kept after a second GC, and leaves the test's own GC out of the long-task check. The 55 MB bound is unchanged. `extended-drones.js` is 11/11 on repeated runs.
+- **2027-01-01** The user reported drum hits lasting 30 s and asked for a download button and wider sounds.
+  - **Cause:** long sounds reached short categories through three paths: a switch kept the grid, picked parents were carried, and locks kept the length. Plain breeding already stayed in range.
+  - **Process:** the proposal was drafted, critiqued and revised (§7); the user approved the defaults.
+  - **Built:** 6.13.
+  - **Review fixes:**
+    - Keep edit took the dropdown's category;
+    - open restored unchecked categories, and ran during a breed;
+    - the ≤ 3 s categories wrongly required a 2 s cap;
+    - the bin clamp could drop an allowed bin;
+    - the unfit label was missing from the `aria-label` and could overflow;
+    - Fav announced its state twice;
+    - the bar was rebuilt on every refresh, losing focus;
+    - the help check was vacuous.
+
+    Also fixed, though older than this change: a deferred inspector waveform draw after the drawer closed.
+  - **Chromium note:** the browser holds back rapid downloads after about 10 from one page ("allow multiple downloads"). DL-AC1' downloads 3 tiles and checks all 9 names through `wavName`.
+  - **Tests:** `tests/lengths-download.js` 7/7, including 448 bred children that all fit and 54/54 seeded grids identical to the previous build.
+  - **Next:** the wider-sounds spike (VF-S1').

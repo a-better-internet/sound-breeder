@@ -61,7 +61,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:m
 .tile-top{display:flex;align-items:center;gap:6px;font-size:12px;min-height:20px}
 .num{font:600 12px var(--mono);background:rgba(0,0,0,.3);border-radius:4px;padding:0 6px}
 .role{color:var(--kbd-t);text-transform:uppercase;font-size:10px;letter-spacing:.6px}
-.badges{margin-left:auto;display:flex;gap:6px;font-size:12px}
+.badges{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;min-width:0;gap:4px 6px;font-size:12px}
 .b-picked{color:#fff;background:var(--accent);border-radius:4px;padding:0 6px;font-size:11px;font-weight:600}
 .b-banned{color:var(--danger-t);font-weight:600;font-size:11px;background:rgba(20,18,31,.7);border-radius:6px;padding:0 4px}
 .b-favd{color:var(--gold)}
@@ -73,7 +73,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 316px;grid-template-rows:m
 .tile-bot .b-star{letter-spacing:1px;color:var(--gold)}
 .tile-bot .b-fav.on{color:var(--gold)}
 .tile-bot .b-ban.on{color:var(--danger-t);border-color:var(--danger)}
-.tile-bot .b-code{margin-left:auto}
+.tile-bot .b-wav{margin-left:auto}
+.tile-bot{flex-wrap:nowrap;min-width:0}
+@container tile (max-width: 300px){ .tile-bot .wav-t{display:none} }
+.tile{container:tile / inline-size}
+@container tile (max-width: 260px){ .tile-bot{gap:2px} .tile-bot .btn{padding:2px 4px} .tile-bot .b-star{letter-spacing:0} .tile-bot .b-fav .lbl{display:none} }
 .tile .spin{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
 /* panel */
 #panel{grid-column:2;grid-row:1 / span 2;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:16px}
@@ -145,6 +149,8 @@ body.tree-full #treeWrap{position:fixed;inset:0;z-index:40;border-radius:0}
 #banner{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:60;background:var(--accent);color:#fff;border-radius:10px;padding:8px 16px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.4);pointer-events:none}
 #toast{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:70;background:#0d0b16;border:1px solid var(--border);border-radius:6px;padding:6px 12px;font-size:13px;opacity:0;transition:opacity .15s;pointer-events:none}
 #toast.show{opacity:1}
+#catBar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--raised);font-size:13px;color:var(--text)}
+.b-unfit{color:var(--kbd-t);background:rgba(20,18,31,.7);font-size:11px;border:1px dashed var(--muted);border-radius:6px;padding:0 4px}
 .tile{position:relative}
 .pv-pos{position:absolute;left:8px;right:8px;bottom:52px;height:3px;border-radius:2px;background:rgba(233,230,245,.15);pointer-events:none}
 .pv-pos::after{content:"";position:absolute;left:0;top:0;bottom:0;width:calc(var(--pv, 0) * 100%);border-radius:2px;background:var(--text)}
@@ -203,6 +209,7 @@ kbd{color:var(--kbd-t)}
 </header>
 <main>
   <section id="gridWrap" aria-label="Current generation">
+    <div id="catBar" hidden></div>
     <div id="grid"></div>
     <div id="statusBar"><span id="status"></span><span class="spacer"></span><span id="saveNote"></span></div>
   </section>
@@ -2066,7 +2073,41 @@ function makeChild(parents, st, rng) {
 function longRule(q, cat) {
   if (!isLongCat(cat)) q[GI['lg.len']] = SB1_FILL[GI['lg.len']];
   if (!isExtCat(cat)) q[EXT_GENE] = SB1_FILL[EXT_GENE]; // Extended only in Extended drones, Long drones included (ED-D1)
+  if (!isLongCat(cat)) {
+    // the category beats locks for length (CL-D1'): the cap, and in short categories the envelope that shapes a hit (QCL3)
+    const R = CAT_RANGES[cat] || CAT_RANGES.anything;
+    for (const i of SHORT_CATS.has(cat) ? LEN_GENES_SHORT : LEN_GENES) {
+      // a "≤ 3 s" category has no lower bound on the cap (CL-D0): a 1 s hit may stay 1 s
+      const lo = i === GI['gl.maxLen'] && capUpTo3(cat) ? 0 : R[2 * i];
+      clampQ(q, i, lo, R[2 * i + 1]);
+    }
+  }
   return q;
+}
+// Drums, UI blips, Impacts and Plucks are hits: a locked drone envelope must not turn them into chopped tones (QCL3)
+const SHORT_CATS = new Set(['drums', 'ui', 'impacts', 'plucks']);
+const LEN_GENES = [GI['gl.maxLen']], LEN_GENES_SHORT = [GI['gl.maxLen'], GI['am.hold'], GI['am.sustain'], GI['am.decay'], GI['am.release']];
+/** Clamp gene i of q to [lo, hi] at the nearest bound. One code step of slack, so values quantised at a bound are untouched. */
+function clampQ(q, i, lo, hi) {
+  if (IS_DISC[i]) { // by bin: a value whose bin is allowed is untouched, otherwise the centre of the nearest allowed bin
+    const n = GENES[i].a, [b0, b1] = binRange(i, lo, hi), bin = Math.min(n - 1, Math.floor(q[i] / 65535 * n));
+    if (bin < b0 || bin > b1) q[i] = Math.round(((bin < b0 ? b0 : b1) + 0.5) / n * 65535);
+    return;
+  }
+  const v = q[i] / 65535, e = 1 / 65535;
+  if (v < lo - e) q[i] = Math.ceil(lo * 65535); else if (v > hi + e) q[i] = Math.floor(hi * 65535);
+}
+/** Categories capped at ≤ 3 s take any shorter cap; Bells, Drones and Textures keep their lower bound (CL-D0). */
+function capUpTo3(cat) { const R = CAT_RANGES[cat] || CAT_RANGES.anything, i = GI['gl.maxLen']; return MAXLEN_S[binRange(i, R[2 * i], R[2 * i + 1])[1]] <= 3; }
+/** CL-D0: does a genome belong in this category by length? Carried parents must fit; others get a label. */
+function fits(q, cat) {
+  const m = activeMask(q), long = !!(m & OPT_BIT.LONG), ext = extOn(q);
+  if (isExtCat(cat)) return ext;
+  if (isLongCat(cat)) return long && !ext;
+  if (long) return false;
+  const R = CAT_RANGES[cat] || CAT_RANGES.anything, i = GI['gl.maxLen'], [b0r, b1] = binRange(i, R[2 * i], R[2 * i + 1]), b0 = capUpTo3(cat) ? 0 : b0r;
+  const bin = Math.min(GENES[i].a - 1, Math.floor(q[i] / 65535 * GENES[i].a));
+  return bin >= b0 && bin <= b1;
 }
 /** A fresh random sound inside the category; locked groups still come from the primary parent (D18). */
 function makeImmigrant(parents, st, rng) {
@@ -2922,11 +2963,26 @@ function copyText(s) {
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).catch(fallback); else fallback();
   toast('Genome code copied');
 }
+/** 8 hex digits of FNV-1a over the code string: the code's first characters are the same for most sounds (DL-D2'). */
+function codeHash(code) { let h = 0x811c9dc5; for (let i = 0; i < code.length; i++) { h ^= code.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, '0'); }
+/** Download one tile (DL-D1'): the same WAV as Export WAV; a download stops an Extended preview. */
+function downloadTile(i) {
+  if (S.pending || !S.gen) return;
+  const n = nodeOf(S.gen.members[i]); if (!n) return;
+  if (S.voice && S.voice.preview) stopVoice();
+  if (isLongCode(n.code) && !WAV_BUSY.has(n.code)) toast('Rendering the whole drone for download…');
+  exportWav(n);
+}
+function wavName(n) { return `${isCatId(n.category) || n.category === 'import' ? n.category : 'sound'}-${codeHash(n.code)}`; }
+const WAV_BUSY = new Set(); // codes being exported: a second click while a long drone renders is ignored
 async function exportWav(n) {
-  if (!n) return;
-  const r = isLongCode(n.code) ? await fullOf(n) : audioOf(n); // a long drone exports its whole sound (LD-D11)
-  const bytes = r.len > 10 * SR ? await wavBytesSliced(r.samples, r.len) : wavBytes(r.samples, r.len);
-  download(new Blob([bytes], { type: 'audio/wav' }), `sound-breeder-${n.code.slice(4, 12)}.wav`);
+  if (!n || WAV_BUSY.has(n.code)) return;
+  WAV_BUSY.add(n.code);
+  try {
+    const r = isLongCode(n.code) ? await fullOf(n) : audioOf(n); // a long drone exports its whole sound (LD-D11)
+    const bytes = r.len > 10 * SR ? await wavBytesSliced(r.samples, r.len) : wavBytes(r.samples, r.len);
+    download(new Blob([bytes], { type: 'audio/wav' }), `sound-breeder-${wavName(n)}.wav`);
+  } finally { WAV_BUSY.delete(n.code); }
 }
 function setStatus(s) { $('status').textContent = s; }
 
@@ -2945,6 +3001,7 @@ function buildGrid() {
         <button class="btn b-star" title="Stars weight how often this parent passes on its genes (S)">☆☆☆</button>
         <button class="btn b-fav" title="Favourite (F)">☆ Fav</button>
         <button class="btn b-ban" title="Ban: children steer away (X or right-click)" aria-label="Ban">✕</button>
+        <button class="btn b-wav" title="Download WAV (W)" aria-label="Download WAV"><span aria-hidden="true">⤓</span><span class="wav-t"> WAV</span></button>
         <button class="btn b-code" title="Copy genome code">Code</button>
       </div>`;
     let hoverT = 0;
@@ -2961,6 +3018,7 @@ function buildGrid() {
       else if (b.classList.contains('b-fav')) toggleFav(nodeOf(S.gen.members[i]));
       else if (b.classList.contains('b-ban')) toggleBan(nodeOf(S.gen.members[i]));
       else if (b.classList.contains('b-code')) copyText(nodeOf(S.gen.members[i]).code);
+      else if (b.classList.contains('b-wav')) downloadTile(i);
     });
     el.addEventListener('contextmenu', e => { e.preventDefault(); if (!S.pending) { focusSlot(i, false); toggleBan(nodeOf(S.gen.members[i])); } });
     grid.appendChild(el); tileEls.push(el);
@@ -3054,6 +3112,15 @@ function renderTile(i, full = true) {
   if (why && ['import', 'edited', 'default'].includes(n.origin)) badges.push(`<span class="b-warn" title="Failed safety check: ${why}; played normalised and limited">⚠ ${why}</span>`);
   const ext = r.fullLen && isExtCode(n.code);
   if (r.fullLen) badges.push(`<span class="b-long" title="Long drone: hover plays ${ext ? `its first ${EXT_PREVIEW_SEC} s (Esc stops)` : '3 s of its first 8 s'}; R or Play full renders all ${fmtClock(r.fullLen / SR)}">long ${fmtClock(r.fullLen / SR)}</span>`);
+  const unfit = !fits(decode(n.code).q, st().category);
+  let unfitText = '';
+  if (unfit) { // CL-D3', CL-D4': a text label, not colour alone; it replaces the "long" badge so the tile top stays one line
+    const len = r.fullLen ? fmtClock(r.fullLen / SR) : (r.len / SR).toFixed(1) + ' s', here = CATEGORY_DEFS[st().category].label;
+    const from = n.category !== st().category && isCatId(n.category) && n.origin !== 'edited' ? CATEGORY_DEFS[n.category].label : null;
+    unfitText = `${from ? `from ${from}` : `doesn't fit ${here}`} · ${len}`;
+    const i0 = badges.findIndex(b => b.startsWith('<span class="b-long"')); if (i0 >= 0) badges.splice(i0, 1);
+    badges.push(`<span class="b-unfit" title="Its length doesn't fit ${esc(here)}; children bred from it will fit">${esc(unfitText)}</span>`);
+  }
   if (n.late) badges.push(`<span class="b-warn" title="A check failed after the first 8 s: ${n.late.reason}; played normalised and limited">⚠ ${n.late.reason} from ${fmtClock(n.late.atSec)}</span>`);
   if (!r.fullLen && r.len > PREVIEW_SEC * SR) badges.push(`<span class="b-prev" title="Hover plays a ${PREVIEW_SEC} s preview; Play, R and export use the full ${(r.len / SR).toFixed(1)} s">preview</span>`);
   if (sim !== null) badges.push(`<span class="sim" title="Similarity to target">${sim.toFixed(0)}%</span>`);
@@ -3061,9 +3128,9 @@ function renderTile(i, full = true) {
   const bp = el.querySelector('.b-pick'); bp.textContent = picked ? '✓ Picked' : 'Pick'; bp.classList.toggle('on', picked); bp.disabled = !!n.banned;
   el.querySelector('.b-star').innerHTML = '★'.repeat(stars) + `<span class="muted">${'☆'.repeat(3 - stars)}</span>`;
   el.querySelector('.b-star').setAttribute('aria-label', `${stars} of 3 stars`);
-  const bf = el.querySelector('.b-fav'); bf.textContent = n.fav ? '★ Fav' : '☆ Fav'; bf.classList.toggle('on', !!n.fav);
+  const bf = el.querySelector('.b-fav'); bf.innerHTML = `<span aria-hidden="true">${n.fav ? '★' : '☆'}</span><span class="lbl"> Fav</span>`; bf.setAttribute('aria-label', 'Favourite'); bf.setAttribute('aria-pressed', String(!!n.fav)); bf.classList.toggle('on', !!n.fav);
   el.querySelector('.b-ban').classList.toggle('on', !!n.banned);
-  el.setAttribute('aria-label', `Tile ${i + 1}: ${role || 'sound'}${picked ? ', picked' : ''}${stars ? `, ${stars} stars` : ''}${n.banned ? ', banned' : ''}${n.fav ? ', favourite' : ''}${isExtCode(n.code) ? `, hover or ${i + 1} plays a ${EXT_PREVIEW_SEC} s preview, Escape stops` : ''}`);
+  el.setAttribute('aria-label', `Tile ${i + 1}: ${role || 'sound'}${picked ? ', picked' : ''}${stars ? `, ${stars} stars` : ''}${n.banned ? ', banned' : ''}${n.fav ? ', favourite' : ''}${unfitText ? `, ${unfitText}` : ''}${isExtCode(n.code) ? `, hover or ${i + 1} plays a ${EXT_PREVIEW_SEC} s preview, Escape stops` : ''}`);
   el.title = `Hover or press ${i + 1} to play${isExtCode(n.code) ? ` a ${EXT_PREVIEW_SEC} s preview (Esc stops)` : ''} · click to pick · right-click to ban`;
   if (full) drawWave(canvas, pv ? { ...r, label: pv.label } : r, n.hue);
 }
@@ -3071,8 +3138,23 @@ function refreshGrid() { for (let i = 0; i < 9; i++) renderTile(i); refreshHeade
 function focusSlot(i, move = true) { S.focus = i; if (move) tileEls[i].focus(); refreshPanelPlayer(); }
 function refreshPanelPlayer() { bindPlayer($('panelLong'), S.gen && !S.pending ? nodeOf(S.gen.members[S.focus]) : null); }
 function allLocked() { return LOCK_GROUPS.every(l => st().locks.includes(l.id) || (l.id === 'LONG' && !isLongCat(st().category))); }
+/** CL-D3': when the grid was made in another category, say so and offer a grid in the chosen one. */
+function refreshCatBar() {
+  if (!S.session) return; // boot draws the grid before a session exists
+  const bar = $('catBar'), g = S.gen, cat = st().category, lab = c => (CATEGORY_DEFS[c] || {}).label || c;
+  const unfit = g && !S.pending ? g.members.filter(id => { const n = nodeOf(id); return n && !fits(decode(n.code).q, cat); }).length : 0;
+  const other = g && g.category && g.category !== cat;
+  if (!g || S.pending || (!other && !unfit)) { bar.hidden = true; bar.innerHTML = ''; delete bar.dataset.html; return; }
+  bar.hidden = false;
+  const html = `<span role="status">${other ? `This grid is ${esc(lab(g.category))}` : `${unfit} sound${unfit > 1 ? 's don\'t' : ' doesn\'t'} fit ${esc(lab(cat))}`}</span>`
+    + `<button class="btn small" id="bCatNew" title="A new random grid in ${esc(lab(cat))} (N)">New ${esc(lab(cat))} grid</button>`
+    + `<span class="hint">${other && unfit ? `${unfit} don't fit ${esc(lab(cat))} · ` : ''}Space breeds into ${esc(lab(cat))}</span>`;
+  if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; } // unchanged bar: keep focus, no re-announcement
+  $('bCatNew').disabled = S.busy; $('bCatNew').onclick = () => newRandom();
+}
 function refreshHeader() {
   const g = S.gen;
+  refreshCatBar();
   $('genLabel').textContent = `Gen ${g ? g.depth : 0}`;
   const picks = g ? g.picks.length : 0;
   $('bBreed').disabled = S.busy || !picks || allLocked();
@@ -3150,8 +3232,8 @@ function noveltyArchive() {
   return keep.map(n => n.features);
 }
 function banFeatures() { return [...S.nodes.values()].filter(n => n.banned).slice(-200).map(featuresOf); }
-function newNodeRecord(code, origin, parents, depth, genId, extra = {}) {
-  const n = { id: uid('n'), sessionId: S.session.id, code, parents, depth, birthGenId: genId, origin, category: st().category,
+function newNodeRecord(code, origin, parents, depth, genId, extra = {}, category = st().category) {
+  const n = { id: uid('n'), sessionId: S.session.id, code, parents, depth, birthGenId: genId, origin, category: origin === 'import' ? 'import' : category,
     fav: false, banned: false, created: Date.now() + idCounter * 1e-3, ...extra };
   n.hue = hueOf(code);
   const r = RENDER_CACHE.get(code); if (r) { n.features = r.features; n.featVer = FEAT_VER; }
@@ -3182,7 +3264,8 @@ async function makeGeneration({ kind, parentIds = [], stars = {}, carry = null, 
       parents = weightedParents(parentIds, stars);
       depth = parents.length ? Math.max(...parents.map(p => p.node.depth)) + (kind === 'import' ? 1 : 1) : 0;
       if (kind === 'import') depth = 1;
-      members = parents.map(p => p.id);
+      // carried parents must fit the breed's category (CL-D2'); an import's slot 1 is the import itself
+      members = parents.filter(p => kind === 'import' || fits(decode(p.node.code).q, settings.category)).map(p => p.id);
       gParents = parents.map(p => p.id);
       const immig = settings.immigrant && kind === 'breed';
       const slotKinds = kind === 'random' ? Array(9).fill('random')
@@ -3195,7 +3278,7 @@ async function makeGeneration({ kind, parentIds = [], stars = {}, carry = null, 
         onSlot: async (s, out) => {
           const isChild = out.origin === 'child';
           const origin = isChild && autopilot ? 'child' : out.origin;
-          const n = newNodeRecord(out.code, origin, isChild ? parents.map(p => p.id) : [], childDepth, genId, autopilot ? { autopilot: true } : {});
+          const n = newNodeRecord(out.code, origin, isChild ? parents.map(p => p.id) : [], childDepth, genId, autopilot ? { autopilot: true } : {}, settings.category);
           newNodes.push(n);
           S.pending[members.length + s] = n.id;
           renderTile(members.length + s); // the whole batch has landed, so the tiles appear together (A-D13)
@@ -3208,7 +3291,7 @@ async function makeGeneration({ kind, parentIds = [], stars = {}, carry = null, 
     }
     const gen = { id: genId, sessionId: S.session.id, depth, prevGenId: prev ? prev.id : null, undoTo: null,
       members, parentIds: gParents, picks: [], stars: {}, mode: settings.mode, adventurousness: settings.adventurousness,
-      autopilot, kind, created: Date.now() };
+      autopilot, kind, created: Date.now(), category: carry ? carry.category : settings.category }; // a legacy grid stays without one // each grid keeps its category (CL-D3')
     S.gens.set(gen.id, gen);
     S.gen = gen; S.session.currentGenId = gen.id; S.session.updated = Date.now();
     if (!autopilot) S.redo = [];
@@ -3232,9 +3315,11 @@ function breedFromNode(n) {
   if (n.banned) { toast('Unban it first to breed from it'); return; }
   return makeGeneration({ kind: 'breed', parentIds: [n.id], stars: {} });
 }
+const isCatId = c => typeof c === 'string' && Object.hasOwn(CATEGORY_DEFS, c);
 function openGeneration(genId) {
-  const src = S.gens.get(genId); if (!src) return;
-  return makeGeneration({ kind: 'reopen', carry: { members: [...src.members], depth: src.depth, parentIds: src.parentIds } });
+  const src = S.gens.get(genId); if (!src || S.busy) return;
+  if (isCatId(src.category) && src.category !== st().category) setSetting('category', src.category); // open restores the grid's category (CL-D3')
+  return makeGeneration({ kind: 'reopen', carry: { members: [...src.members], depth: src.depth, parentIds: src.parentIds, category: src.category } });
 }
 async function importCode(code) {
   const c = String(code).trim();
@@ -3245,6 +3330,7 @@ function setCurrentGen(id) {
   const g = S.gens.get(id); if (!g) return;
   stopAll(); showNodeCard(null);
   S.gen = g; S.session.currentGenId = id; DB.write({ sessions: [S.session] });
+  if (isCatId(g.category) && g.category !== st().category) setSetting('category', g.category); // undo and redo restore it (CL-D3')
   refreshGrid(); followLatest(); drawTreeSoon();
 }
 function undo() { if (S.busy || !S.gen) return; const to = S.gen.undoTo || S.gen.prevGenId; if (!to || !S.gens.has(to)) return; S.redo.push(S.gen.id); setCurrentGen(to); toast('Undone: the abandoned grid stays in the tree'); }
@@ -3264,7 +3350,7 @@ function renderSettings() {
   $('lockNote').textContent = allLocked() ? 'All groups locked: children will equal the parent' : s.locks.length ? `${s.locks.length} locked · copied from the primary parent` : '';
   refreshHeader();
 }
-function setSetting(k, v) { st()[k] = v; saveSettingsSoon(); renderSettings(); }
+function setSetting(k, v) { st()[k] = v; saveSettingsSoon(); renderSettings(); if (k === 'category' && S.gen && !S.pending) refreshGrid(); }
 function cycleMode() { const m = ['module', 'uniform', 'blend']; setSetting('mode', m[(m.indexOf(st().mode) + 1) % 3]); toast(`Crossover: ${st().mode}`); }
 function initPanel() {
   $('cat').innerHTML = Object.entries(CATEGORY_DEFS).map(([k, d]) => `<option value="${k}">${d.label}</option>`).join('');
@@ -3310,6 +3396,7 @@ async function loadCodeFromField() {
   try { await importCode(v); $('codeIn').value = ''; toast('Code loaded into slot 1 with 8 mutants'); }
   catch (e) { if (e instanceof CodeError) $('codeErr').textContent = e.message; else throw e; }
 }
+function favName(n, i) { return `fav-${String(i + 1).padStart(2, '0')}-${wavName(n)}.wav`; }
 async function exportFavZip() {
   const favs = [...S.nodes.values()].filter(n => n.fav);
   if (!favs.length) { toast('No favourites yet (press F on a tile)'); return; }
@@ -3317,18 +3404,18 @@ async function exportFavZip() {
   if (nLong > 4) toast(`Rendering ${nLong} long drones for the ZIP: this takes a while and needs memory`); // ED-D5
   const files = [];
   for (const [i, n] of favs.entries()) {
-    const r = isLongCode(n.code) ? await fullOf(n) : audioOf(n), name = `fav-${String(i + 1).padStart(2, '0')}.wav`;
+    const r = isLongCode(n.code) ? await fullOf(n) : audioOf(n), name = favName(n, i);
     if (r.len <= 10 * SR) { files.push({ name, data: wavBytes(r.samples, r.len) }); continue; }
     // long sounds go into a Blob at once and their bytes are dropped, so the ZIP never holds every WAV at once (ED-D5)
     const data = await wavBytesSliced(r.samples, r.len), crc = await crc32Sliced(data);
     files.push({ name, blob: new Blob([data]), crc, size: data.length });
   }
-  files.push({ name: 'codes.txt', data: new TextEncoder().encode(favs.map((n, i) => `fav-${String(i + 1).padStart(2, '0')}.wav\t${n.code}`).join('\n') + '\n') });
+  files.push({ name: 'codes.txt', data: new TextEncoder().encode(favs.map((n, i) => `${favName(n, i)}\t${n.code}`).join('\n') + '\n') });
   download(makeZip(files), 'sound-breeder-favourites.zip');
 }
 function lineageJSON() {
-  const nodes = [...S.nodes.values()].map(n => ({ id: n.id, code: n.code, parents: n.parents, depth: n.depth, origin: n.origin, fav: !!n.fav, banned: !!n.banned, birthGenId: n.birthGenId, autopilot: !!n.autopilot }));
-  const gens = [...S.gens.values()].map(g => ({ id: g.id, depth: g.depth, prevGenId: g.prevGenId, undoTo: g.undoTo, members: g.members, parentIds: g.parentIds, picks: g.picks, stars: g.stars, mode: g.mode, adventurousness: g.adventurousness, autopilot: g.autopilot, kind: g.kind, created: g.created }));
+  const nodes = [...S.nodes.values()].map(n => ({ id: n.id, code: n.code, category: n.category, parents: n.parents, depth: n.depth, origin: n.origin, fav: !!n.fav, banned: !!n.banned, birthGenId: n.birthGenId, autopilot: !!n.autopilot }));
+  const gens = [...S.gens.values()].map(g => ({ id: g.id, depth: g.depth, prevGenId: g.prevGenId, undoTo: g.undoTo, members: g.members, parentIds: g.parentIds, picks: g.picks, stars: g.stars, mode: g.mode, adventurousness: g.adventurousness, autopilot: g.autopilot, kind: g.kind, created: g.created, category: g.category }));
   return { format: 'sound-breeder-lineage', version: 1, exported: new Date().toISOString(), session: { name: S.session.name, settings: S.session.settings, currentGenId: S.session.currentGenId }, nodes, generations: gens };
 }
 function exportLineage() { download(new Blob([JSON.stringify(lineageJSON(), null, 1)], { type: 'application/json' }), 'sound-breeder-lineage.json'); }
@@ -3343,9 +3430,9 @@ async function importLineage(j) {
   const map = new Map(); const nid = id => { if (!map.has(id)) map.set(id, uid(id && id[0] === 'g' ? 'g' : 'n')); return map.get(id); };
   const sess = makeSessionRecord((j.session && j.session.name ? String(j.session.name).slice(0, 60) + ' (imported)' : 'Imported'), sanitizeSettings(j.session && j.session.settings));
   const nodes = j.nodes.map((n, i) => ({ id: nid(n.id), sessionId: sess.id, code: n.code, parents: (n.parents || []).map(nid), depth: n.depth | 0, birthGenId: n.birthGenId ? nid(n.birthGenId) : null,
-    origin: ORIGINS.includes(n.origin) ? n.origin : 'import', category: sess.settings.category, fav: !!n.fav, banned: !!n.banned, autopilot: !!n.autopilot, created: Date.now() + i * 1e-3 }));
+    origin: ORIGINS.includes(n.origin) ? n.origin : 'import', category: isCatId(n.category) || n.category === 'import' ? n.category : 'sound', fav: !!n.fav, banned: !!n.banned, autopilot: !!n.autopilot, created: Date.now() + i * 1e-3 }));
   const gens = j.generations.map(g => ({ ...g, id: nid(g.id), sessionId: sess.id, prevGenId: g.prevGenId ? nid(g.prevGenId) : null, undoTo: g.undoTo ? nid(g.undoTo) : null,
-    members: g.members.map(nid), parentIds: (g.parentIds || []).map(nid), picks: (g.picks || []).map(nid), stars: Object.fromEntries(Object.entries(g.stars || {}).map(([k, v]) => [nid(k), v])) }));
+    category: isCatId(g.category) ? g.category : undefined, members: g.members.map(nid), parentIds: (g.parentIds || []).map(nid), picks: (g.picks || []).map(nid), stars: Object.fromEntries(Object.entries(g.stars || {}).map(([k, v]) => [nid(k), v])) }));
   sess.currentGenId = j.session && j.session.currentGenId ? nid(j.session.currentGenId) : gens[gens.length - 1].id;
   const tmp = new Map(nodes.map(n => [n.id, n]));
   const saveNodes = S.nodes; S.nodes = tmp; rebuildRows(); S.nodes = saveNodes;
@@ -3401,7 +3488,7 @@ function openInspector(n) {
   $('inspector').hidden = false;
   $('bInsKeep').disabled = true; $('bInsDiscard').disabled = true; $('insWarn').textContent = '';
   bindPlayer($('insLong'), n);
-  setTimeout(() => drawWave($('insWave'), S.ins.r, hueOf(n.code)), 0);
+  setTimeout(() => { if (S.ins) drawWave($('insWave'), S.ins.r, hueOf(n.code)); }, 0); // the drawer may close before this runs
 }
 function renderDraft() {
   if (!S.ins) return;
@@ -3418,14 +3505,14 @@ async function keepEdit() {
   clearTimeout(insT); renderDraft();
   const code = encode(I.q, I.seed);
   const genId = uid('g');
-  const n = newNodeRecord(code, 'edited', [I.src.id], I.src.depth + 1, genId);
+  const n = newNodeRecord(code, 'edited', [I.src.id], I.src.depth + 1, genId, {}, S.gen.category || st().category); // the grid's category, not the dropdown's
   const members = [...S.gen.members];
   let slot = members.indexOf(I.src.id);
   if (slot < 0) { slot = S.focus; toast(`Edited sound placed in slot ${slot + 1}`); }
   members[slot] = n.id;
   closeInspector();
   // makeGeneration assigns its own id; keep the node's birth generation in step with it.
-  const gen = await makeGeneration({ kind: 'edit', carry: { members, depth: S.gen.depth, parentIds: S.gen.parentIds, newNodes: [n] } });
+  const gen = await makeGeneration({ kind: 'edit', carry: { members, depth: S.gen.depth, parentIds: S.gen.parentIds, newNodes: [n], category: S.gen.category } });
   if (gen) { n.birthGenId = gen.id; DB.write({ nodes: [n] }); }
   focusSlot(slot);
 }
@@ -3494,7 +3581,7 @@ function sanitizeSettings(x) {
   if (['module', 'uniform', 'blend'].includes(x.mode)) o.mode = x.mode;
   if (typeof x.immigrant === 'boolean') o.immigrant = x.immigrant;
   if (typeof x.novelty === 'number') o.novelty = Math.max(0, Math.min(1, x.novelty));
-  if (CATEGORY_DEFS[x.category]) o.category = x.category;
+  if (typeof x.category === 'string' && Object.hasOwn(CATEGORY_DEFS, x.category)) o.category = x.category;
   if (Array.isArray(x.locks)) o.locks = x.locks.filter(id => LOCK_GROUPS.some(l => l.id === id));
   if (typeof x.volume === 'number') o.volume = Math.max(0, Math.min(1, x.volume));
   return o;
@@ -3547,7 +3634,7 @@ async function switchSession(id) {
 /* ---------- keyboard (D22) ---------- */
 const KEYMAP = [
   ['1 – 9', 'Play tile and focus it (a 90 s or 2:00 drone plays a 20 s preview; Esc stops)'], ['Shift + 1 – 9', 'Pick / unpick tile'], ['Enter', 'Pick focused tile'],
-  ['S', 'Cycle stars on focused tile (0–3)'], ['X or right-click', 'Ban / unban'], ['F', 'Favourite'],
+  ['S', 'Cycle stars on focused tile (0–3)'], ['W', 'Download the focused tile as WAV (a long drone downloads in full)'], ['X or right-click', 'Ban / unban'], ['F', 'Favourite'],
   ['Space', 'Breed'], ['N', 'New random generation'], ['P', 'Play all'], ['R', 'Replay focused (inspector draft; a long drone plays in full)'],
   ['Esc', 'Stop sound · close overlay · stop Autopilot'], ['Ctrl/Cmd + Z', 'Undo'], ['Ctrl/Cmd + Shift + Z, Ctrl + Y', 'Redo'],
   ['[  ]', 'Adventurousness −/+ 0.05'], ['M', 'Cycle crossover mode'], ['I', 'Immigrant on/off'], ['V', 'Novelty 0 / 0.25 / 0.5'],
@@ -3594,6 +3681,7 @@ function onKey(e) {
     case 'KeyS': cycleStars(S.focus); break;
     case 'KeyX': if (!S.busy) toggleBan(n); break;
     case 'KeyF': toggleFav(n); break;
+    case 'KeyW': if (!e.repeat) downloadTile(S.focus); break; // the tile, not an inspector draft (DL-D1')
     case 'KeyN': newRandom(); break;
     case 'KeyP': playAll(); break;
     case 'KeyR': if (S.ins) { renderDraft(); playBuffer(S.ins.r); } else if (n && isLongCode(n.code)) playFull(n); else { S.playToken++; playSlot(S.focus); } break;
@@ -3637,7 +3725,7 @@ window.__SB = Object.freeze({
   full: async code => { const r = await renderFull(code); return { hash: fnv1a(r.samples.subarray(0, r.len)), len: r.len, late: r.late }; },
   setTestFlags: f => Object.assign(TEST_FLAGS, f),
   // test helpers (Playwright): pure engine functions and UI actions
-  engine: { PV, previewTail, isExtCode, PREVIEW_CACHE, EXT_PREVIEW_SEC, isExtCat, longLenOf, extOn, EXT_GENE, renderFull, longBytes, safetyExcerpt, renderGen, isLongCat, longRule, EXCERPT_LEN, LIM_LOOK, fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
+  engine: { fits, wavName, codeHash, PV, previewTail, isExtCode, PREVIEW_CACHE, EXT_PREVIEW_SEC, isExtCat, longLenOf, extOn, EXT_GENE, renderFull, longBytes, safetyExcerpt, renderGen, isLongCat, longRule, EXCERPT_LEN, LIM_LOOK, fillSlots, novelty, FEAT_VER, FEAT_N, TEST_FLAGS, randomGenome, makeChild, makeImmigrant, crossover, mutate, mulberry32, GENES, GI, NG, NG1, SB1_FILL, MODULES, OPT_MODULES, CATEGORY_DEFS, EN_KIND, activeMask, mapGene, costOf, BREED_COST, BREED_BUDGET, LOCK_GROUPS, CAT_RANGES, FEATURE_MEDIAN, TILE_MIN_DIST, BAN_RADIUS, fdist, computeFeatures, renderRaw, wavBytes, makeZip, lineageJSON },
   activate: activateSession,
   ui: { playFull: id => playFull(nodeOf(id)), seekFull, exportWav: id => exportWav(nodeOf(id)), focusSlot, togglePick, cycleStars, toggleBan: id => toggleBan(nodeOf(id)), toggleFav: id => toggleFav(nodeOf(id)), undo, redo, newRandom, importCode, breedFromNode: id => breedFromNode(nodeOf(id)), openGeneration, importLineage, setSetting, nodes: () => [...S.nodes.values()].map(n => ({ ...n, features: undefined })), gens: () => [...S.gens.values()], treeView: () => ({ ...TV }), drawTree, fitTree, openInspector: id => openInspector(nodeOf(id)), keepEdit, runAutopilot, setReference: (code, name) => { const r = renderCode(code); S.reference = { name: name || 'reference', ...r }; renderRef(); refreshGrid(false); }, stopAutopilot: () => { S.ap.stop = true; }, syntheticTree: n => { const base = [...S.nodes.values()]; let prev = base.slice(-9); for (let i = 0; i < n; i++) { const p = prev[i % prev.length]; const nn = { id: uid('n'), sessionId: S.session.id, code: p.code, parents: [p.id], depth: p.depth + 1 + Math.floor(i / 400), origin: 'child', created: Date.now() + i }; S.nodes.set(nn.id, nn); placeNode(nn); if (i % 3 === 0) prev.push(nn); } drawTreeSoon(); } },
 });
@@ -3651,7 +3739,8 @@ async function boot() {
   document.addEventListener('pointerdown', e => {
     if (S.unlocked) return;
     unlockAudio();
-    if (e.button === 0 && e.target.closest && e.target.closest('#grid')) S.swallowClick = true;
+    // Download and Code don't pick or play, so their first click goes through (DL-D1')
+    if (e.button === 0 && e.target.closest && e.target.closest('#grid') && !e.target.closest('.b-wav, .b-code')) S.swallowClick = true;
   }, true);
   document.addEventListener('click', e => { if (S.swallowClick) { S.swallowClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
   document.addEventListener('keydown', e => { if (!S.unlocked) unlockAudio(); onKey(e); });
