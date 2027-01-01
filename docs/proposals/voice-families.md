@@ -154,3 +154,17 @@ Weights are a starting point. The builder may retune them once, against VF-AC4/5
    - reject rates;
    - generation-0 time.
 3. Choose the simpler design that reaches ≥ 1.4× and keeps A-AC12. If neither reaches 1.5× on the grid, bring the data and the grid options to the user (VQ3) rather than build.
+
+## 9. Spike results (VF-S1', 2027-01-01)
+The full report and samples are in `voice-families-spike/README.md`. Measured on 800 accepted Anything sounds per seed, 2 seeds, against the real SB1 generator:
+
+| design | leader clusters vs SB1 | 4-D grid vs SB1 | A-AC12 |
+|---|---|---|---|
+| today | 1.09× | 1.00× | pass |
+| simplex | 1.31× | 0.98× | pass |
+| families | 1.36× | 0.98× | pass |
+
+- **Neither reaches ≥ 1.4×, so nothing is built.** By VQ3 this goes back to the user.
+- The 4-D grid does not respond to the generator at all. To change coverage in a way you can hear, the measure would need to change too.
+- Most rejects are quiet struck bodies. Stronger exciters for body-led sounds are the next lever.
+

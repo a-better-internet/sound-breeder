@@ -1071,3 +1071,7 @@ Status: **approved by the user on 2027-01-01 (defaults QCL1'-QCL3, QVF).** The s
     - `long-drones.js` 13/14 (LD-AC7, open);
     - `extended-drones.js` 11/11, `extended-preview.js` 6/6, `ui.js` 5/5.
     - AC1.8's fallbacks rose from 46 to 97 per 100 breeds, as the critique predicted. That script breeds into a different category each time, so its parents no longer fit and are not carried, leaving more child slots per breed. Fallbacks are safe first candidates and not part of the pass rule. AC1.8 still fails on its slowest breed (3.9 s, against 3.4-4.4 s before).
+- **2027-01-01 Wider-sounds spike (VF-S1').** Test-only; `index.html` is unchanged. The report is in `docs/proposals/voice-families-spike/` and voice-families §9.
+  - Against the real SB1 generator (800 accepted sounds, 2 seeds), leader clusters: today 1.09×, simplex 1.31×, families 1.36×.
+  - The 4-D grid stays at about 1.0× for all three, and all three keep A-AC12.
+  - Neither design reaches the 1.4× rule, so nothing is built (VQ3). It goes back to the user with the 18 sample WAVs per design.
